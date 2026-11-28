@@ -18,7 +18,7 @@ PLAYER = 7
 
 def build(crossings=(10.0,), *, end=None, laps0=3, speed=70.0, ls_late_ticks=0, tel_ls_lag=0.0, counter=True,
           in_pits=False, phase="green", lateral=None, tel_keep=None, track=("Test Circuit", LENGTH),
-          others=(), kind="Race", tel_shift=(0.0, 0.0), meta=True):
+          others=(), kind="Race", tel_shift=(0.0, 0.0), meta=True, last_lap=90.0):
     times = [OFFSET + c for c in crossings]
     lateral = list(lateral) if lateral is not None else [0.0] * len(times)
     horizon = end if end is not None else crossings[-1] + 6.0
@@ -45,7 +45,7 @@ def build(crossings=(10.0,), *, end=None, laps0=3, speed=70.0, ls_late_ticks=0, 
         scoring_ls = last(tick - ls_late_ticks * 0.2)
         pit = in_pits(tick - OFFSET) if callable(in_pits) else in_pits
         vehicles = (VehicleObs(PLAYER, laps, scoring_ls if scoring_ls is not None else -1.0, distance, x, y,
-                               pit), *others)
+                               pit, last_lap(laps) if callable(last_lap) else last_lap), *others)
         events.append(ScoringObs(rec, tick, kind, PLAYER, vehicles))
         if tel_keep is None or tel_keep(et):
             tel_ls = last(et - tel_ls_lag)

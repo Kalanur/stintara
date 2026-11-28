@@ -24,6 +24,7 @@ class VehicleObs:
     gx: float | None
     gy: float | None
     in_pits: bool | None
+    last_lap_time: float | None = None  # provider's last completed lap time; <= 0 means none/invalid
 
 
 @dataclass(frozen=True, slots=True)

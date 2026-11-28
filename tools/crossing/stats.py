@@ -16,8 +16,9 @@ def percentile(sorted_values, fraction):
 def summary(values):
     ordered = sorted(values)
     if not ordered:
-        return {"n": 0, "median": None, "p90": None, "max": None}
-    return {"n": len(ordered), "median": percentile(ordered, 0.5), "p90": percentile(ordered, 0.9), "max": ordered[-1]}
+        return {"n": 0, "median": None, "p90": None, "p90_nearest_rank": None, "max": None}
+    return {"n": len(ordered), "median": percentile(ordered, 0.5), "p90": percentile(ordered, 0.9),
+            "p90_nearest_rank": ordered[math.ceil(0.9 * len(ordered)) - 1], "max": ordered[-1]}
 
 
 def spread(values):

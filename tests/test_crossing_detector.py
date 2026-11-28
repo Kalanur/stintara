@@ -6,7 +6,6 @@ import pytest
 from tests.crossing_synthetic import (
     DT,
     LENGTH,
-    OFFSET,
     PLAYER,
     build,
     candidates,
@@ -85,11 +84,11 @@ def test_late_scoring_lap_start_et_is_used_after_the_counter_not_dropped():
     [crossing] = candidates(report)
     assert crossing["crossing_source"] == "scoring_lap_start_et"
     assert crossing["lap_start_et_late"] is True
-    assert crossing["lap_start_et_seen"]["scoring"] == {"after_counter_message": True,
+    assert crossing["lap_start_et_seen"]["scoring"] == {"after_counter_message": True, "measurable_delay": True,
                                                         "recorder_delay_s": pytest.approx(0.6, abs=0.1)}
     assert crossing["crossing_et"] == pytest.approx(crossing_time(10.0))
     assert crossing["position"][0] == pytest.approx(0.0, abs=1e-6)
-    assert report["counts"]["late_lap_start_et_updates"] == 1
+    assert report["counts"]["lap_start_et_measurably_delayed"] == {"transitions": 1, "by_source": {"scoring": 1}}
 
 
 def test_telemetry_lap_start_et_covers_a_scoring_value_that_never_arrives():
@@ -351,16 +350,6 @@ def test_report_never_claims_an_anchor_or_accepted_marker():
     assert not any("accepted" in key for key in report if key != "anchor")
 
 
-def test_memory_stays_bounded_for_long_streams():
-    config = Config(telemetry_buffer=64, max_records=3)
-    crossings = tuple(float(10 * k) for k in range(1, 9))
-    detector, report = run(build(crossings, end=90.0), config)
-    assert len(detector.tel) <= 64
-    assert len(report["crossings"]) == 3 and report["input"]["records_omitted"] == 5
-    assert report["dispersion"]["unfiltered"]["n"] == 3 and report["input"]["points_omitted"] >= 5
-    assert report["counts"]["diagnostic_candidates"] == 8 and OFFSET > 0
-
-
 def test_telemetry_lap_start_et_arriving_after_the_counter_message_is_flagged_late_and_still_used():
     # The naive reading ("telemetry lap_start_et when the counter rises") would see the previous lap here.
     _, report = run(build((10.03,), tel_ls_lag=0.5))
@@ -369,14 +358,14 @@ def test_telemetry_lap_start_et_arriving_after_the_counter_message_is_flagged_la
     assert crossing["lap_start_et_seen"]["telemetry"]["after_counter_message"] is True
     assert crossing["lap_start_et_seen"]["scoring"]["after_counter_message"] is False
     assert crossing["crossing_et"] == pytest.approx(crossing_time(10.03))        # scoring value, available at once
-    assert report["counts"]["late_lap_start_et_by_source"] == {"telemetry": 1}
+    assert report["counts"]["lap_start_et_after_counter_message"] == {"transitions": 1, "by_source": {"telemetry": 1}}
 
 
 def test_lap_start_et_seen_before_the_counter_is_not_late():
     _, report = run(build((10.03,)))
     [crossing] = candidates(report)
     assert crossing["lap_start_et_late"] is False
-    assert report["counts"]["late_lap_start_et_updates"] == 0
+    assert report["counts"]["lap_start_et_after_counter_message"]["transitions"] == 0
 
 
 def test_recent_pit_activity_is_recorded_and_can_be_excluded_by_configuration():

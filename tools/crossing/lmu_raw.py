@@ -24,9 +24,14 @@ PHASES = {0: "pre_session", 3: "formation", 5: "green", 6: "full_course_yellow",
 
 
 def number(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-        return float(value)
-    return None
+    """A finite float, or None. Huge integers (beyond float range) and non-numbers are None, never an exception."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) else None
 
 
 def integer(value):
@@ -63,12 +68,15 @@ def vehicle(raw):
         return None
     return VehicleObs(raw["id"], integer(raw.get("total_laps")), number(raw.get("lap_start_et")),
                       number(raw.get("lap_dist")), number(raw.get("pos_x")), number(raw.get("pos_z")),
-                      raw["in_pits"] if isinstance(raw.get("in_pits"), bool) else None)
+                      raw["in_pits"] if isinstance(raw.get("in_pits"), bool) else None,
+                      number(raw.get("last_lap_time")))
 
 
 def convert(message, rec_t):
     """One parsed wire message -> neutral observation, or None. Malformed content yields None."""
     kind = message.get("type")
+    if not isinstance(kind, str):
+        return None
     if kind == "ScoringUpdate":
         session_time = number(message.get("session_time"))
         vehicles = message.get("vehicles")
@@ -140,9 +148,15 @@ def read(stream, stats=None):
             stats["recorder_time_regression_lines"] += 1  # also surfaced to the detector as a continuity break
         previous = rec_t
         kind = message.get("type")
+        if not isinstance(kind, str):
+            kind = None  # unhashable or non-string types must never reach a set/dict lookup
         stats["records"] += 1
         stats["type:" + (kind if kind in KNOWN else "other")] += 1
-        event = convert(message, rec_t)
+        try:
+            event = convert(message, rec_t)
+        except (TypeError, ValueError, OverflowError, AttributeError, RecursionError):
+            stats["invalid_lines"] += 1  # payload-free: only a count is kept
+            continue
         if event is None:
             if kind in KNOWN:
                 stats["unusable:" + kind] += 1
