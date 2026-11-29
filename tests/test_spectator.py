@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 
 import httpx
@@ -50,9 +51,12 @@ class FakePool:
     async def acquire(self):
         yield self
 
-    async def fetchrow(self, query, session_id):
+    async def fetchrow(self, query, session_id, *window):
         self.queries.append(query)
         return self.session
+
+    async def fetchval(self, query, *args):
+        return datetime.now(timezone.utc)   # the database clock the public window is computed from
 
     async def fetch(self, query, *args):
         self.queries.append(query)
@@ -68,7 +72,6 @@ async def test_http_routes_validation_not_found_and_offline_field(monkeypatch):
         assert len(main.pool.queries) == 2
         assert "LEFT JOIN LATERAL" in main.pool.queries[1]
         assert response.json()["live"] is False
-        assert response.json()["participants"][0]["driver_id"] is None
         assert (await client.get("/api/sessions/not-a-uuid/live")).status_code == 422
         page = await client.get(f"/sessions/{sid}/live")
         assert page.status_code == 200 and "__SESSION_ID__" not in page.text
@@ -88,7 +91,8 @@ async def test_database_session_list_field_separation_and_staleness(db):
     assert all(s["participant_count"] == 2 for s in listed)
     data = await main.api_session_live(first)
     assert data["live"] and len(data["participants"]) == 2
-    assert sum(p["driver_id"] is None for p in data["participants"]) == 1
+    assert all("driver_id" not in p for p in data["participants"])
+    assert sum(p["driver_slug"] is None for p in data["participants"]) == 1   # exactly one unresolved participant
     assert len({p["id"] for p in data["participants"]}) == 2
     assert all(p["car_number"] is None for p in data["participants"])
     async with db.acquire() as conn:
@@ -97,7 +101,7 @@ async def test_database_session_list_field_separation_and_staleness(db):
     stale = await main.api_session_live(first)
     assert not stale["live"] and len(stale["participants"]) == 2
     async with db.acquire() as conn:
-        await conn.execute("UPDATE sessions SET status='complete' WHERE id=$1", second)
+        await conn.execute("UPDATE sessions SET status='complete',ended_at=now() WHERE id=$1", second)
     assert await main.api_live_sessions() == []
 
 
@@ -105,7 +109,7 @@ async def test_driver_focus_id_is_actual_participant_not_equal_name(db):
     agent, session_id, _ = await scoring_session(db, "synthetic")
     data = await main.api_driver_live(agent["slug"])
     assert data["live"] is True and data["session"]["id"] == session_id
-    assert data["driver"]["id"] == agent["driver_id"]
+    assert data["driver"] == {"slug": agent["slug"], "display_name": agent["display_name"]}   # no internal id
     assert data["strategy"] is None
     assert len(data["participants"]) == 2
     assert len({p["display_name"] for p in data["participants"]}) == 1

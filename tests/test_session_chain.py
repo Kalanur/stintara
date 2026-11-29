@@ -1,7 +1,7 @@
 """#43: persisted Practice -> Qualifying -> Race chain built only from direct same-agent transitions."""
 import pytest
 
-from server.app import history, main
+from server.app import history, main, visibility
 from tests.conftest import make_agent
 from tests.test_convergence import roster, scoring
 
@@ -141,6 +141,6 @@ async def test_history_rows_expose_persisted_previous_session_only(db):
     agent = await make_agent(db)
     q, r = await at(agent, "Qualifying", 700), await at(agent, "Race", 3)
     async with db.acquire() as conn:
-        items = {str(i["id"]): i for i in (await history.query_sessions(conn))["items"]}
+        items = {str(i["id"]): i for i in (await history.query_sessions(conn, await visibility.current_window(conn)))["items"]}
     assert items[str(r)]["previous_session"] == {"id": q, "session_type": "Qualifying"}
     assert items[str(q)]["previous_session"] is None and items[str(r)]["race_id"] is not None
