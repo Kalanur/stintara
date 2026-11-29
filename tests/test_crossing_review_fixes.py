@@ -11,7 +11,7 @@ from tests.crossing_synthetic import build, candidates, crossing_time, reasons, 
 from tools.crossing import cli
 from tools.crossing.detector import Config, Detector, Dist, Recent, Reservoir
 from tools.crossing.lmu_raw import number, read
-from tools.crossing.model import ScoringObs, SessionMeta, TelemetryObs, VehicleObs
+from tools.crossing.model import ClockObs, ScoringObs, SessionMeta, TelemetryObs, VehicleObs
 from tools.crossing.stats import summary
 
 
@@ -244,6 +244,10 @@ def test_late_metadata_has_two_separate_definitions():
 
 
 # ---------------------------------------------------------------- P3-01 invalid RAW fields
+def observations(stream):
+    return [e for e in stream if not isinstance(e, ClockObs)]
+
+
 HEADER = json.dumps({"record_type": "header", "format": "stintara-pitwall-capture", "version": 1,
                      "source": "synthetic"}) + "\n"
 
@@ -270,7 +274,7 @@ def test_malformed_field_types_are_counted_and_do_not_stop_the_evaluation():
              raw_line(0.7, [1, 2]), raw_line(0.8, {"type": None}), '{"record_type":"message","t":1e999,"message":{}}\n',
              good_scoring(0.9)]
     stats = Counter()
-    events = list(read(io.BytesIO((HEADER + "".join(lines)).encode()), stats))
+    events = observations(read(io.BytesIO((HEADER + "".join(lines)).encode()), stats))
     assert [type(e).__name__ for e in events] == ["ScoringUpdate".replace("Update", "Obs")] * 3
     assert stats["invalid_lines"] >= 2 and stats["records"] >= 6
     assert number(huge) is None and number(True) is None and number("1") is None and number(float("inf")) is None

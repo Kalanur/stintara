@@ -15,7 +15,7 @@ from collections import Counter
 
 from tools.replay.format import WIRE, FormatError, validate_header
 
-from .model import LinkObs, PhaseObs, ScoringObs, SessionMeta, TelemetryObs, VehicleObs
+from .model import ClockObs, LinkObs, PhaseObs, ScoringObs, SessionMeta, TelemetryObs, VehicleObs
 
 LINE_LIMIT = 32 * 1024 * 1024
 IGNORED_TYPES = frozenset({"AllDriversUpdate", "ElectronicsUpdate", "VersionInfo"})
@@ -50,6 +50,23 @@ def lines(stream):
             yield None
         else:
             yield raw
+
+
+def fast_time(raw):
+    """Recorder time from the line prefix, without parsing the payload. None when it is not a plain finite number."""
+    head = raw[:96]
+    start = head.find(b'"t":')
+    if start < 0:
+        return None
+    start += 4
+    end = start
+    while end < len(head) and head[end:end + 1] in b"0123456789.eE+-":
+        end += 1
+    try:
+        value = float(head[start:end])
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def peek_type(raw):
@@ -132,9 +149,15 @@ def read(stream, stats=None):
             continue
         sniffed = peek_type(raw)
         if sniffed in IGNORED_TYPES:  # bulk messages the detector never uses are counted, not parsed
-            stats["records"] += 1
-            stats["type:" + sniffed] += 1
-            continue
+            rec_t = fast_time(raw)
+            if rec_t is not None:
+                stats["records"] += 1
+                stats["type:" + sniffed] += 1
+                if rec_t < previous:
+                    stats["recorder_time_regression_lines"] += 1
+                previous = rec_t
+                yield ClockObs(rec_t)  # recorder time still counts for continuity and source freshness
+                continue
         try:
             record = json.loads(raw, parse_constant=reject_constant)
             rec_t = number(record["t"])
@@ -160,6 +183,7 @@ def read(stream, stats=None):
         if event is None:
             if kind in KNOWN:
                 stats["unusable:" + kind] += 1
+            yield ClockObs(rec_t)
             continue
         yield event
 

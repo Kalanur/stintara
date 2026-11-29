@@ -8,10 +8,15 @@ import pytest
 from tests.crossing_synthetic import candidates
 from tools.crossing import cli
 from tools.crossing.lmu_raw import peek_type, read
-from tools.crossing.model import LinkObs, PhaseObs, ScoringObs, SessionMeta, TelemetryObs
+from tools.crossing.model import ClockObs, LinkObs, PhaseObs, ScoringObs, SessionMeta, TelemetryObs
 from tools.replay.format import FormatError
 
 SECRET = "Synthetic Driver Name"
+
+
+def observations(stream):
+    """Substantive observations only; ClockObs just carries recorder time."""
+    return [e for e in stream if not isinstance(e, ClockObs)]
 
 
 def header(source="synthetic"):
@@ -43,7 +48,7 @@ def capture(*lines, source="synthetic"):
 
 def test_adapter_maps_ground_plane_and_never_copies_names():
     stats = Counter()
-    events = list(read(capture(
+    events = observations(read(capture(
         record(0.0, {"type": "SessionInfo", "track_name": " Track ", "track_length": 5000.0}),
         record(0.1, {"type": "VehicleStatusUpdate", "game_phase": 5}),
         record(0.2, {"type": "ConnectionStatus", "game_connected": False}),
@@ -62,14 +67,14 @@ def test_adapter_maps_ground_plane_and_never_copies_names():
 def test_adapter_skips_bulk_types_unparsed_and_counts_them():
     stats = Counter()
     bulk = '{"record_type":"message","t":0.5,"message":{"type":"AllDriversUpdate","drivers":[{{{not json'
-    events = list(read(io.BytesIO((header() + bulk + "\n" + scoring(0.6)).encode()), stats))
+    events = observations(read(io.BytesIO((header() + bulk + "\n" + scoring(0.6)).encode()), stats))
     assert len(events) == 1 and stats["type:AllDriversUpdate"] == 1 and stats["invalid_lines"] == 0
     assert peek_type(bulk.encode()) == "AllDriversUpdate"
 
 
 def test_adapter_counts_malformed_and_unusable_records_without_echoing_payloads():
     stats = Counter()
-    events = list(read(capture(
+    events = observations(read(capture(
         "not json\n",
         record(0.1, {"type": "SessionInfo", "track_name": "", "track_length": 0.0}),       # transient empty snapshot
         record(0.2, {"type": "TelemetryUpdate", "current_et": None, "position": {}}),
@@ -92,7 +97,7 @@ def test_adapter_keeps_negative_player_as_no_player_and_surfaces_recorder_regres
     stats = Counter()
     line = record(0.5, {"type": "ScoringUpdate", "session_type": "Race", "session_time": 1.0, "num_vehicles": 0,
                         "vehicles": [], "player_vehicle_id": -1})
-    events = list(read(capture(line, record(0.2, {"type": "VehicleStatusUpdate", "game_phase": 5})), stats))
+    events = observations(read(capture(line, record(0.2, {"type": "VehicleStatusUpdate", "game_phase": 5})), stats))
     assert events[0].player_key is None and stats["recorder_time_regression_lines"] == 1
 
 

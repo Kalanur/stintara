@@ -594,6 +594,9 @@ class Detector:
             return False
         if self.tel[-1].et <= crossing + EPS and latest < crossing + cfg.max_bracket_s:
             return False  # an exact hit also needs its later neighbour (or the wait to run out)
+        newest = self._newest_used(crossing)
+        if newest is not None and not self._entry_closed(newest):
+            return False  # a contradicting twin of a sample we rely on may still follow it
         self._finalise(p, crossing, [], {"source": source, "both": both})
         return True
 
@@ -618,6 +621,27 @@ class Detector:
         if lower.poisoned or upper.poisoned:
             return None, None, "conflicting_samples_same_time"
         return lower, upper, None
+
+    def _newest_used(self, crossing):
+        """The latest telemetry sample the continuity/interpolation decision for this crossing relies on."""
+        lower, upper, why = self._locate(crossing)
+        if why:
+            return None
+        if lower is upper or abs(lower.et - crossing) <= EPS or abs(upper.et - crossing) <= EPS:
+            exact = lower if abs(lower.et - crossing) <= EPS else upper
+            _, newer = self._neighbours(exact)
+            if newer is not None and 0 < newer.et - exact.et <= self.cfg.max_bracket_s:
+                return newer
+            return exact
+        return upper
+
+    def _entry_closed(self, entry):
+        """A sample is final once telemetry has moved past it or the recorder has moved on for ``settle_s``.
+
+        Contradicting duplicates of a sample arrive right behind it. Until it is closed, anything built on it stays
+        pending, so a late twin can never leave a finished candidate behind (bounded finalisation window).
+        """
+        return self.tel[-1] is not entry or (self.last_rec - entry.rec_t) > self.cfg.settle_s
 
     def _neighbours(self, entry):
         newer = None

@@ -64,6 +64,12 @@ class PhaseObs:
 
 
 @dataclass(frozen=True, slots=True)
+class ClockObs:
+    """A validated recorder time of a message the detector has no other use for (no payload is carried)."""
+    rec_t: float
+
+
+@dataclass(frozen=True, slots=True)
 class LinkObs:
     rec_t: float
     connected: bool
