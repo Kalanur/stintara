@@ -223,6 +223,7 @@ class Detector:
         self.pair_log = deque(maxlen=128)
         self.src_last = {"scoring": None, "telemetry": None}
         self.src_stats = {k: {"events": 0, "max_gap_s": 0.0, "gaps_over_limit": 0} for k in self.src_last}
+        self.outage = {k: False for k in self.src_last}   # an over-limit silence already counted, not yet resumed
         self.max_recorder_gap = 0.0
         self.last_break_rec = None
         self._new_segment("stream_start", None)
@@ -277,8 +278,7 @@ class Detector:
                 self._break("recorder_gap", rec_t)
         self.last_rec = rec_t
         source = "scoring" if isinstance(event, ScoringObs) else "telemetry" if isinstance(event, TelemetryObs) else None
-        if source is not None:
-            self._freshness(source, rec_t)
+        self._freshness(source, rec_t)
         if isinstance(event, TelemetryObs):
             self._telemetry(event)
         elif isinstance(event, ScoringObs):
@@ -292,22 +292,36 @@ class Detector:
             if not event.connected:
                 self._break("game_disconnected", rec_t)
 
-    def _freshness(self, source, rec_t):
-        """Per-source silence is tracked apart from global recorder continuity: one source can die alone."""
-        stats = self.src_stats[source]
-        stats["events"] += 1
-        last = self.src_last[source]
-        self.src_last[source] = rec_t
-        if last is None or rec_t < last:
-            return
-        gap = rec_t - last
-        stats["max_gap_s"] = max(stats["max_gap_s"], gap)
-        if gap > self.cfg.source_gap_s:
-            stats["gaps_over_limit"] += 1
-            if self.last_break_rec != rec_t:  # the global gap check may have ended the segment already
-                self._break(source + "_gap", rec_t)
+    def _freshness(self, source, rec_t, final=False):
+        """Per-source silence, independent for scoring and telemetry and apart from global recorder continuity.
+
+        Every incoming message (of any kind) checks both sources, so a source that never comes back is noticed while
+        the others keep arriving and at the end of the file. One silence is counted once: when first seen over the
+        limit, not again when the source resumes.
+        """
+        limit = self.cfg.source_gap_s
+        for name, last in self.src_last.items():
+            stats = self.src_stats[name]
+            if name == source:
+                stats["events"] += 1
+            if last is None or rec_t < last:
+                if name == source:
+                    self.src_last[name] = rec_t
+                continue
+            gap = rec_t - last
+            stats["max_gap_s"] = max(stats["max_gap_s"], gap)
+            if gap > limit and not self.outage[name]:
+                stats["gaps_over_limit"] += 1
+                self.outage[name] = True
+                if not final and self.last_break_rec != rec_t:  # a global gap may have ended the segment already
+                    self._break(name + "_gap", rec_t)
+            if name == source:
+                self.outage[name] = False
+                self.src_last[name] = rec_t
 
     def finish(self):
+        if self.last_rec is not None:
+            self._freshness(None, self.last_rec, final=True)
         for pending in self.pendings:
             self._reject_unresolved(pending, "stream_ended_unresolved")
         self.pendings = []
@@ -565,6 +579,12 @@ class Detector:
         both = len(plausible) == 2
         if not both and latest < p.cur_s.session_time + cfg.settle_s:
             return False
+        if not self._tick_closed(p):
+            # A contradicting snapshot may still arrive inside the tick the counter came from: hold the transition.
+            if latest > p.cur_s.session_time + cfg.metadata_wait_s:
+                self._finalise(p, None, ["scoring_tick_not_closed"], None)
+                return True
+            return False
         source = "scoring_lap_start_et" if "scoring_lap_start_et" in plausible else "telemetry_lap_start_et"
         crossing = plausible[source]
         if not self.tel or self.tel[-1].et < crossing - EPS:
@@ -576,6 +596,10 @@ class Detector:
             return False  # an exact hit also needs its later neighbour (or the wait to run out)
         self._finalise(p, crossing, [], {"source": source, "both": both})
         return True
+
+    def _tick_closed(self, p):
+        """True once a later scoring tick has been seen: the counter's own tick can no longer be contradicted."""
+        return self.last_session_time is not None and self.last_session_time > p.cur_s.session_time + EPS
 
     def _reject_unresolved(self, p, reason):
         self._finalise(p, None, [reason], None)
@@ -607,8 +631,15 @@ class Detector:
                 newer = candidate
         return (None, newer) if found else (None, None)
 
+    @staticmethod
+    def _usable(entry):
+        """A sample marked by contradicting telemetry (same time, different place) confirms nothing."""
+        return not entry.poisoned
+
     def _step(self, a, b):
-        """Continuity between two consecutive samples: ok, missing (too far apart) or the hard reason."""
+        """Continuity between two consecutive samples: ok, poisoned/missing (no evidence) or the hard reason."""
+        if not (self._usable(a) and self._usable(b)):
+            return "poisoned", None
         width = abs(b.et - a.et)
         if width <= EPS or width > self.cfg.max_bracket_s:
             return "missing", None
@@ -708,13 +739,15 @@ class Detector:
         if exact:
             # A sample on the event time is still only trusted if it fits its time neighbours.
             older, newer = self._neighbours(a)
-            checks = {}
+            checks, confirmed = {}, {}
             for name, other, pair in (("previous", older, (older, a)), ("next", newer, (a, newer))):
                 if other is None:
                     checks[name] = "missing"
                     continue
                 status, why = self._step(*pair)
                 checks[name] = status
+                if status == "ok":
+                    confirmed[name] = other
                 if why:
                     hard.append(why)
             record["neighbour_checks"] = checks
@@ -740,7 +773,8 @@ class Detector:
             speed = a.speed + (b.speed - a.speed) * fraction
         elif lower.vx is not None and lower.vy is not None:
             speed = math.hypot(lower.vx, lower.vy)
-        direction = self._direction(a, b, older=self._neighbours(a)[0] if exact else None)
+        direction = self._direction(a, b, confirmed) if exact else self._direction(a, b)
+        record["direction"] = list(direction) if direction else None
         record["speed_ms"] = speed
         self.d_width_resolved.add(width)
         record["interval_travel_m"] = (speed or 0.0) * width
@@ -748,12 +782,16 @@ class Detector:
         return gx, gy, gz, dx, dy, speed, direction
 
     @staticmethod
-    def _direction(a, b, older=None):
-        if a is b and older is not None:
-            a = older
+    def _direction(a, b, confirmed=None):
+        """Direction of travel. For an exact hit only a neighbour that passed the continuity check may supply it."""
+        if confirmed is not None:
+            if "previous" in confirmed:
+                a, b = confirmed["previous"], a
+            elif "next" in confirmed:
+                a, b = a, confirmed["next"]
         dx, dy = b.gx - a.gx, b.gy - a.gy
         norm = math.hypot(dx, dy)
-        if norm > 0.05:
+        if norm > 0.05 and (confirmed is None or confirmed):
             return dx / norm, dy / norm
         if b.vx is not None and b.vy is not None:
             norm = math.hypot(b.vx, b.vy)
@@ -883,7 +921,10 @@ class Detector:
             "clock_alignment": {"scoring_minus_telemetry_offset_s": {"abs": self.d_clock.report()}},
             "source_freshness": {
                 "limit_s": cfg.source_gap_s,
-                "scoring": dict(self.src_stats["scoring"]), "telemetry": dict(self.src_stats["telemetry"]),
+                **{name: {**stats, "lost_at_end": self.outage[name],
+                          "silence_at_end_s": (self.last_rec - self.src_last[name])
+                          if self.src_last[name] is not None and self.last_rec is not None else None}
+                   for name, stats in self.src_stats.items()},
                 "recorder": {"max_gap_s": self.max_recorder_gap, "limit_s": cfg.gap_s}},
             "provenance": {
                 "source": {"authentication": "none_offline_file", "source_epoch": None,
