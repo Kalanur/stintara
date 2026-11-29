@@ -378,6 +378,114 @@ test('#68 measured lapped interval (interval_source history) is shown; every oth
   assert.match(page.root.innerHTML, /<td class="num" aria-describedby="interval-help">— <span class="why">lapped<\/span><\/td>/);
 });
 
+// --- Head-to-Head UX sprint: interval reasons and Last-lap delta (synthetic data only) ---
+const car = (extra = {}) => ({id: 'x', last_lap_time: 90, total_laps: 20, pitstops: 0, last_pit_lap: null, in_pits: false,
+  vehicle_class: 'GT3', ...extra});
+
+test('Last-lap delta is other minus focus, rounded to milliseconds, and never a gap change', () => {
+  const h = helpers(), focus = car({id: 'f', last_lap_time: 90.1}), rival = car({id: 'r', last_lap_time: 90.4});
+  assert.deepEqual({...h.lapTimeDelta(rival, focus)}, {value: 0.3, otherClass: false, sameLap: true});   // not 0.30000000000000004
+  assert.equal(h.lapTimeDelta(car({id: 'r', last_lap_time: 89.9}), focus).value, -0.2);
+  assert.equal(h.lapTimeDelta(car({id: 'r', last_lap_time: 90.1}), focus).value, 0);
+  assert.equal(h.lapTimeDelta(focus, focus), null);
+  assert.equal(h.lapTimeDelta(null, focus), null);
+  assert.match(h.lapDeltaCell(rival, focus), /^\+0\.300 s <span class="why">slower<\/span>$/);
+  assert.match(h.lapDeltaCell(car({id: 'r', last_lap_time: 89.9}), focus), /^-0\.200 s <span class="why">faster<\/span>$/);
+  assert.match(h.lapDeltaCell(car({id: 'r', last_lap_time: 90.1}), focus), /^±0\.000 s <span class="why">equal<\/span>$/);
+  assert.equal(h.lapDeltaCell(focus, focus), '—');
+});
+
+test('Last-lap delta is withheld for unknown times, pit activity and an unknown stop lap', () => {
+  const h = helpers(), focus = car({id: 'f'}), reason = (rival, f = focus) => h.lapTimeDelta(rival, f).reason;
+  for (const bad of [null, undefined, 0, -1, NaN, Infinity, '90']) {
+    assert.equal(reason(car({id: 'r', last_lap_time: bad})), 'time');
+    assert.equal(reason(focus, car({id: 'f2', last_lap_time: bad})), 'time');
+  }
+  assert.equal(reason(car({id: 'r', in_pits: true})), 'pit');
+  assert.equal(reason(car({id: 'r'}), car({id: 'f', in_pits: true})), 'pit');
+  // The stop counter is a persisted checkpoint: a stop up to two laps before the last completed lap may belong to it.
+  for (const total of [10, 11, 12]) assert.equal(reason(car({id: 'r', pitstops: 1, last_pit_lap: 10, total_laps: total})), 'stop', `total ${total}`);
+  assert.equal(reason(car({id: 'r'}), car({id: 'f', pitstops: 2, last_pit_lap: 19, total_laps: 20})), 'stop');
+  assert.equal(h.lapTimeDelta(car({id: 'r', pitstops: 1, last_pit_lap: 10, total_laps: 13}), focus).value, 0);
+  // A stop count without a known stop lap cannot be excluded safely; an unknown or zero count excludes nothing.
+  assert.equal(reason(car({id: 'r', pitstops: 1, last_pit_lap: null})), 'stoplap');
+  for (const stops of [0, null, undefined, -1, '1']) assert.equal(h.lapTimeDelta(car({id: 'r', pitstops: stops}), focus).reason, undefined);
+  // Lap-time precedence: a missing time is reported before pit state.
+  assert.equal(reason(car({id: 'r', last_lap_time: null, in_pits: true})), 'time');
+});
+
+test('Last-lap delta of lapped and other-class cars stays a value with a visible caveat, never a gap', () => {
+  const h = helpers(), focus = car({id: 'f', total_laps: 21});
+  const lappedCar = car({id: 'r', total_laps: 20, last_lap_time: 91});
+  assert.match(h.lapDeltaCell(lappedCar, focus), /^\+1\.000 s <span class="why">slower<\/span>$/);
+  assert.equal(h.lapDeltaNote(lappedCar, focus), 'different lap counts');
+  const otherCar = car({id: 'r', total_laps: 21, vehicle_class: 'LMP2<x>'});
+  assert.match(h.lapDeltaCell(otherCar, focus), /equal/); assert.equal(h.lapDeltaNote(otherCar, focus), 'other class');
+  assert.equal(h.lapDeltaNote(car({id: 'r', total_laps: 20, vehicle_class: 'LMP2'}), focus), 'different lap counts, other class');
+  for (const missing of [undefined, null, '', '  ']) {
+    assert.equal(h.lapDeltaNote(car({id: 'r', total_laps: 21, vehicle_class: missing}), focus), '');
+  }
+  assert.equal(h.lapDeltaNote(car({id: 'r', total_laps: 21}), focus), '');
+  assert.equal(h.lapDeltaNote(car({id: 'r', in_pits: true}), focus), 'car in pits');
+  assert.equal(h.lapDeltaNote(focus, focus), '');
+  assert.doesNotMatch(h.lapDeltaCell(lappedCar, focus) + h.lapDeltaNote(lappedCar, focus), /gap|interval/i);
+});
+
+test('Head-to-Head interval reasons name the pair follower and the pit state, never a guessed cause', () => {
+  const h = helpers(), focus = {id: 'f', interval_reason: 'lapped', in_pits: false}, other = {id: 'o', interval_reason: 'laps', in_pits: false};
+  // Ahead card: the focus follows, so its reason applies. Behind card: the other car follows.
+  assert.equal(h.intervalUnknownWhy(other, focus, true, -1), 'lapped: no reliable time');
+  assert.equal(h.intervalUnknownWhy(other, focus, true, 1), 'different lap counts');
+  assert.equal(h.intervalUnknownWhy(other, {...focus, in_pits: true}, true, -1), 'focus in pits · lapped: no reliable time');
+  assert.equal(h.intervalUnknownWhy({...other, in_pits: true}, focus, true, 1), 'other car in pits · different lap counts');
+  assert.equal(h.intervalUnknownWhy({...other, in_pits: true}, {...focus, in_pits: true}, true, 1), 'both cars in pits · different lap counts');
+  assert.equal(h.intervalUnknownWhy({...other, interval_reason: 'gap'}, focus, true, 1), 'no valid gap');
+  assert.equal(h.intervalUnknownWhy({...other, interval_reason: 'position'}, focus, true, 1), 'no unique adjacent position');
+  for (const unknown of [null, undefined, 'leader', 'not_race', '<x>', 'toString']) {
+    assert.equal(h.intervalUnknownWhy({...other, interval_reason: unknown}, focus, true, 1), 'not reported', String(unknown));
+  }
+  assert.equal(h.intervalUnknownWhy(other, focus, false, 1), 'race sessions only');
+});
+
+test('Head-to-Head cards show the reason for a missing interval and the Last-lap delta next to a measured one', async () => {
+  const base = syntheticField(3).map((p, i) => ({...p, position: i + 1, total_laps: 20, vehicle_class: 'GT3', gap_laps: null,
+    laps_behind_leader: 0, gap_to_leader: i * 2, interval: i ? 2 : null, interval_preceding_id: i ? syntheticId(i) : null,
+    interval_source: 'leader_gap', interval_reason: i ? null : 'leader', last_lap_time: [90.2, 90.5, 91.0][i]}));
+  const render2 = async (field, session = {session_type: 'Race', track_name: 'Synthetic Circuit'}) =>
+    (await sessionHarness({...sessionData(field), session}, `?focus=${syntheticId(2)}`)).root.innerHTML;
+  const panel = html => html.slice(html.indexOf('Head-to-Head'), html.indexOf('Relative standings'));
+  const ok = panel(await render2(base));
+  assert.match(ok, /Interval to focus<\/dt><dd>-2\.0 s<\/dd>/); assert.match(ok, /Interval to focus<\/dt><dd>\+2\.0 s<\/dd>/);
+  assert.match(ok, /Last-lap Δ<\/dt><dd>-0\.300 s <span class="why">faster<\/span>/);     // ahead is 90.2 vs focus 90.5
+  assert.match(ok, /Last-lap Δ<\/dt><dd>\+0\.500 s <span class="why">slower<\/span>/);    // behind 91.0
+  assert.doesNotMatch(ok, /NaN|undefined|null/);
+  // The delta is never presented as an interval or gap, and a missing interval does not inherit it.
+  assert.doesNotMatch(ok, /Interval to focus<\/dt><dd>[+-]0\.[35]00/);
+
+  // Focus is lapped on the car behind: interval unknown with the server's reason, delta still measured but flagged.
+  const lapped = base.map((p, i) => i === 2 ? {...p, total_laps: 19, laps_behind_leader: 1, gap_laps: 1, gap_to_leader: null,
+    interval: null, interval_preceding_id: null, interval_source: null, interval_reason: 'lapped'} : p);
+  const html = panel(await render2(lapped));
+  assert.match(html, /Interval to focus<\/dt><dd>—<\/dd>/);
+  assert.match(html, /<p class="why-line">Interval: lapped: no reliable time · Δ: different lap counts<\/p>/);
+  assert.match(html, /\+0\.500 s <span class="why">slower<\/span>/);
+
+  // Behind car in the pits: delta withheld with a visible reason, interval reason carries the pit state.
+  const pits = lapped.map((p, i) => i === 2 ? {...p, in_pits: true} : p);
+  const pitHtml = panel(await render2(pits));
+  assert.match(pitHtml, /<p class="why-line">Interval: other car in pits · lapped: no reliable time · Δ: car in pits<\/p>/);
+  assert.match(pitHtml, /Last-lap Δ<\/dt><dd>—<\/dd>/);
+  assert.doesNotMatch(pitHtml, /\+0\.500 s/);
+
+  // Outside a race there is no interval, but lap times can still be compared.
+  const practice = panel(await render2(base, {session_type: 'Practice', track_name: 'Synthetic Circuit'}));
+  assert.match(practice, /Interval: race sessions only/); assert.match(practice, /Last-lap Δ<\/dt><dd>\+0\.500 s/);
+
+  // Without a unique neighbour the card says why instead of staying silent.
+  const duplicate = base.map((p, i) => i === 0 ? {...p, position: 3} : p);
+  assert.match(panel(await render2(duplicate)), /no unique car at this position/);
+});
+
 test('driver focus: FIN, DNF, DSQ and PIT badges, no current sector outside live scoring', async () => {
   for (const [status, cls] of [['FIN','finished'],['DNF','retired'],['DSQ','disqualified'],['PIT','pit']]) {
     const html = (await render('live.html', focusFixture({...baseFocus,status,current_lap:null,player_sector:null}))).innerHTML;
@@ -1230,8 +1338,8 @@ test('real browser viewports take the intended layout paths', () => {
 
 test('desktop layouts reserve room for Head-to-Head, Weather and Strategy without shrinking text', () => {
   const css = readFileSync(path.join(__dirname, '../server/static/session.html'), 'utf8').match(/<style>([\s\S]*?)<\/style>/)[1];
-  assert.match(css, /grid-template-rows:auto auto minmax\(100px,1fr\) auto 180px/);
-  assert.match(css, /\.dashboard\{gap:8px;grid-template-rows:auto auto minmax\(100px,1fr\) auto 172px\}/);
+  assert.match(css, /grid-template-rows:auto auto minmax\(100px,1fr\) auto 192px/);
+  assert.match(css, /\.dashboard\{gap:8px;grid-template-rows:auto auto minmax\(100px,1fr\) auto 184px\}/);
   assert.match(css, /\.fuel-panel\{max-height:clamp\(390px,calc\(100dvh - 760px\),470px\)\}/);
   assert.match(css, /\.h2h dl\{grid-template-columns:max-content minmax\(0,1fr\) max-content auto/);
   assert.equal((css.match(/body\{[^}]*font:14px/g) || []).length, 1);                 // base font size unchanged

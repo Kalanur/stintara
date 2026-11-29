@@ -485,6 +485,86 @@ async function verifyPrerace(channel) {
   } finally { await browser.close(); }
 }
 
+// Head-to-Head UX sprint: Last-lap delta, interval reasons and placement at Chromebook sizes (synthetic data only).
+async function verifyHeadToHead(channel) {
+  const {chromium} = require('playwright');
+  const repo=path.resolve(__dirname,'..'), output=path.join(repo,'build');
+  fs.mkdirSync(output,{recursive:true});
+  const demo=engineerDemo('ready'), P=demo.data.participants;
+  const html=fs.readFileSync(path.join(repo,'server/static/session.html'),'utf8')
+    .replace('__SESSION_ID__',JSON.stringify(demo.data.session.id))
+    .replace('__WEATHER_UI__',fs.readFileSync(path.join(repo,'server/static/weather.js'),'utf8'))
+    .replace('/*__PRERACE_UI__*/',fs.readFileSync(path.join(repo,'server/static/prerace.js'),'utf8'))
+    .replace('__BUILD_LABEL__','Stintara · synthetic demonstration');
+  const browser=await chromium.launch({headless:true,...(channel?{channel}:{})});
+  try {
+    const page=await browser.newPage({viewport:{width:1366,height:768},reducedMotion:'reduce'});
+    const problems=[]; page.on('pageerror',e=>problems.push(e.message));
+    await page.route('**/*',route=>{const url=route.request().url();
+      if(!url.includes('/api/')) return route.fulfill({contentType:'text/html',body:html});
+      if(url.includes('/prerace')) return route.fulfill({status:404,json:{}});
+      return route.fulfill({json:url.includes('/strategy')?demo.strategy:demo.data});});
+    await page.goto(`http://stintara.example.invalid/sessions/synthetic/live?focus=${demo.focus}`);
+    await page.locator('#comparison-panel article').nth(2).waitFor();
+    const card=name=>page.locator('#comparison-panel article',{hasText:name});
+    const text=async name=>(await card(name).innerText()).replace(/\s+/g,' ');
+    // Scenario A: both neighbours on track with a measured interval: delta shown next to it, never instead of it.
+    P[1].in_pits=false; Object.assign(P[3],{pitstops:1,last_pit_lap:5});
+    for (const [width,height] of [[1366,768],[1280,800],[1920,911]]) {
+      await page.setViewportSize({width,height});
+      await page.waitForFunction(()=>/-0\.100 s/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
+      const where=`${width}x${height}`;
+      assert.match(await text('Ahead'),/Interval to focus -1\.3 s Last-lap Δ -0\.100 s faster/,`${where}: ahead card`);
+      assert.match(await text('Behind'),/Interval to focus \+1\.3 s Last-lap Δ \+0\.100 s slower/,`${where}: behind card`);
+      assert.match(await page.locator('#comparison-panel').innerText(),/not a gap change/,`${where}: delta is labelled as a lap-time comparison`);
+      const m=await page.evaluate(()=>{
+        const r=s=>{const e=document.querySelector(s);if(!e)return null;const b=e.getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,height:b.height,hidden:Math.max(0,e.scrollHeight-e.clientHeight)};};
+        const names=['.session-header','.focus-panel','.standings-panel','.map-panel','.fuel-panel','#weather-panel','#comparison-panel'];
+        const boxes=names.map(n=>[n,r(n)]);
+        const overlaps=[];
+        for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i][1],b=boxes[j][1];
+          if(a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1)overlaps.push(boxes[i][0]+' x '+boxes[j][0]);}
+        const clipped=[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent);
+        return {boxes:Object.fromEntries(boxes),overlaps,clipped,docW:document.documentElement.scrollWidth,
+          select:r('#focus'),stacked:getComputedStyle(document.querySelector('.dashboard')).gridTemplateRows==='none'};});
+      assert.ok(m.docW<=width,`${where}: no horizontal scrolling`);
+      assert.deepEqual(m.overlaps,[],`${where}: panels overlap`);
+      assert.deepEqual(m.clipped,[],`${where}: no clipped Head-to-Head values`);
+      assert.ok(m.boxes['.standings-panel'].height>100&&m.boxes['.map-panel'].height>100&&m.boxes['.fuel-panel'].height>100&&m.boxes['#weather-panel'].height>50,`${where}: other panels keep their space`);
+      assert.ok(m.select&&m.select.left>=0&&m.select.right<=width&&m.select.top>=0,`${where}: focus selector reachable`);
+      assert.ok(m.boxes['#comparison-panel'].hidden<=8,`${where}: Head-to-Head not cut (${m.boxes['#comparison-panel'].hidden}px)`);
+      if (m.stacked) {
+        assert.ok(m.boxes['#comparison-panel'].top>=m.boxes['.focus-panel'].bottom-1,`${where}: Head-to-Head follows the Focus panel`);
+        assert.ok(m.boxes['#comparison-panel'].bottom<=height,`${where}: Head-to-Head fully on the first screen (bottom ${Math.round(m.boxes['#comparison-panel'].bottom)} of ${height})`);
+        assert.ok(m.boxes['.standings-panel'].top>=m.boxes['#comparison-panel'].bottom-1,`${where}: Full field follows Head-to-Head`);
+      }
+      await page.screenshot({path:path.join(output,`engineer-h2h-${where}.png`)});
+    }
+    // Scenario B: the car behind is lapped and in the pits: no interval, no delta, each with a visible reason.
+    Object.assign(P[3],{in_pits:true,interval:null,interval_preceding_id:null,interval_reason:'lapped'});
+    for (const [width,height] of [[1366,768],[1280,800],[1920,911]]) {
+      await page.setViewportSize({width,height});
+      await page.waitForFunction(()=>/car in pits/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
+      const where=`${width}x${height}`, behind=await text('Behind');
+      assert.match(behind,/Interval: other car in pits · lapped: no reliable time · Δ: car in pits/,`${where}: interval reason`);
+      assert.match(behind,/Last-lap Δ —/,`${where}: delta withheld in the pits`);
+      assert.doesNotMatch(behind,/\+0\.100|\+1\.3/,`${where}: no number survives`);
+      assert.match(await text('Ahead'),/Last-lap Δ -0\.100 s faster/,`${where}: the other neighbour is unaffected`);
+      const docW=await page.evaluate(()=>document.documentElement.scrollWidth);
+      assert.ok(docW<=width,`${where}: no horizontal scrolling`);
+      const clipped=await page.evaluate(()=>[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent));
+      assert.deepEqual(clipped,[],`${where}: reasons are not clipped`);
+      await page.screenshot({path:path.join(output,`engineer-h2h-withheld-${where}.png`)});
+    }
+    // Scenario C: a stop on the last completed laps withholds the delta although the car is on track.
+    Object.assign(P[3],{in_pits:false,pitstops:2,last_pit_lap:27});
+    await page.waitForFunction(()=>/recent pit stop/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
+    assert.match(await text('Behind'),/Δ: recent pit stop/);
+    assert.deepEqual(problems,[],'no JavaScript errors');
+    console.log('engineer head-to-head gate passed');
+  } finally { await browser.close(); }
+}
+
 // Strategy UX (#72): state explanations, now/range captions and the legend in a real browser, also on small displays.
 async function verifyStrategyUx(channel) {
   const {chromium} = require('playwright');
@@ -537,7 +617,7 @@ module.exports={engineerDemo};
 if(require.main===module) {
   if(process.argv.includes('--viewports')) {
     const index=process.argv.indexOf('--browser');
-    verifyViewports(index<0?undefined:process.argv[index+1]).then(()=>verifyPrerace(index<0?undefined:process.argv[index+1])).then(()=>verifyStrategyUx(index<0?undefined:process.argv[index+1])).catch(error=>{console.error(error);process.exitCode=1;});
+    verifyViewports(index<0?undefined:process.argv[index+1]).then(()=>verifyPrerace(index<0?undefined:process.argv[index+1])).then(()=>verifyStrategyUx(index<0?undefined:process.argv[index+1])).then(()=>verifyHeadToHead(index<0?undefined:process.argv[index+1])).catch(error=>{console.error(error);process.exitCode=1;});
   } else if(process.argv.includes('--screenshot') && process.argv.includes('--track-scenarios')) {
     const index=process.argv.indexOf('--browser');
     screenshotTrackScenarios(index<0?undefined:process.argv[index+1]).catch(error=>{console.error(error);process.exitCode=1;});
