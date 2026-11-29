@@ -34,10 +34,14 @@ The provider reports no lap validity, so only exclusions provable from the data 
 * `car in pits`: either car is in the pits now;
 * `recent pit stop`: either car's persisted stop checkpoint (`last_pit_lap`) is at most two laps before its last completed
   lap. The stop counter is a checkpoint, not the exact entry/exit, so the in-lap and out-lap are excluded with a margin;
+* `recent pit stop` also applies when this browser itself saw the car in the pits, or saw its stop counter rise, within two
+  completed laps. The persisted checkpoint can trail the live counter (the newest stop may not be in lap history yet), so
+  this observation covers that gap. It lives in the page only: after a reload it starts empty and the checkpoint alone applies,
+  so a stop made just before the page was opened can still be missed for up to a lap;
 * `stop lap unknown`: the car has stops but no known stop lap (for example joined after the first stop).
 
 Shown with a caveat instead of withheld: `different lap counts` (a lapped car's last lap is a different lap number, the pace
-comparison is still valid) and `other class` (both classes known and different).
+comparison is still valid) and `other class` (both classes known, non-blank and different).
 
 What the delta does **not** exclude: yellow flags, traffic, incidents or any slow lap the provider does not flag. It is the
 raw last-lap difference outside the pit window.

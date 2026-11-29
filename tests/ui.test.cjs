@@ -431,6 +431,35 @@ test('Last-lap delta of lapped and other-class cars stays a value with a visible
   assert.doesNotMatch(h.lapDeltaCell(lappedCar, focus) + h.lapDeltaNote(lappedCar, focus), /gap|interval/i);
 });
 
+test('Last-lap delta also excludes a stop the persisted checkpoint has not caught up with (review of #96)', () => {
+  const h = helpers(), focus = car({id: 'f'});
+  // Second stop in progress: the checkpoint still says lap 11 while the car sat in the pits at completed lap 29.
+  const rival = laps => car({id: 'r', pitstops: 2, last_pit_lap: 11, total_laps: laps});
+  assert.equal(h.lapTimeDelta(rival(30), focus).value, 0, 'before any observation only the checkpoint is known');
+  h.observePits([rival(29), {...focus}]);
+  h.observePits([{...rival(29), in_pits: true}]);
+  for (const laps of [29, 30, 31]) assert.equal(h.lapTimeDelta(rival(laps), focus).reason, 'stop', `laps ${laps}`);
+  assert.equal(h.lapTimeDelta(rival(32), focus).value, 0);
+  // A rising stop counter without ever seeing the pits is also an observation.
+  const h2 = helpers(), c = laps => car({id: 'c', pitstops: 3, last_pit_lap: 11, total_laps: laps});
+  h2.observePits([{...c(40), pitstops: 2}]); h2.observePits([c(40)]);
+  assert.equal(h2.lapTimeDelta(c(41), focus).reason, 'stop'); assert.equal(h2.lapTimeDelta(c(43), focus).value, 0);
+  // Stale observation from a larger lap count (new session in the same page) never withholds.
+  const h3 = helpers(), old = laps => car({id: 'c', pitstops: 0, total_laps: laps}); h3.observePits([{...old(90), in_pits: true}]);
+  assert.equal(h3.lapTimeDelta(old(5), focus).value, 0);
+  // Malformed participants are ignored.
+  h3.observePits([null, {}, {id: 'x'}, {id: 5, total_laps: 3}, {id: 'y', total_laps: '3', in_pits: true}]);
+});
+
+test('an unknown focus class is not reported as a different class (review of #96)', () => {
+  const h = helpers();
+  for (const blank of ['', '  ', null, undefined]) {
+    assert.equal(h.lapDeltaNote(car({id: 'r', vehicle_class: 'GT3'}), car({id: 'f', vehicle_class: blank})), '');
+    assert.equal(h.lapDeltaNote(car({id: 'r', vehicle_class: blank}), car({id: 'f', vehicle_class: 'GT3'})), '');
+  }
+  assert.equal(h.lapDeltaNote(car({id: 'r', vehicle_class: 'LMP2'}), car({id: 'f', vehicle_class: ' GT3 '})), 'other class');
+});
+
 test('Head-to-Head interval reasons name the pair follower and the pit state, never a guessed cause', () => {
   const h = helpers(), focus = {id: 'f', interval_reason: 'lapped', in_pits: false}, other = {id: 'o', interval_reason: 'laps', in_pits: false};
   // Ahead card: the focus follows, so its reason applies. Behind card: the other car follows.

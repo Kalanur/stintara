@@ -509,7 +509,8 @@ async function verifyHeadToHead(channel) {
     const card=name=>page.locator('#comparison-panel article',{hasText:name});
     const text=async name=>(await card(name).innerText()).replace(/\s+/g,' ');
     // Scenario A: both neighbours on track with a measured interval: delta shown next to it, never instead of it.
-    P[1].in_pits=false; Object.assign(P[3],{pitstops:1,last_pit_lap:5});
+    // The page remembers having seen car 2 in the pits at lap 28, so the field first completes three more laps.
+    P.forEach(p=>{p.total_laps+=3;}); P[1].in_pits=false; Object.assign(P[3],{pitstops:1,last_pit_lap:5});
     for (const [width,height] of [[1366,768],[1280,800],[1920,911],[2560,1271]]) {
       await page.setViewportSize({width,height});
       await page.waitForFunction(()=>/-0\.100 s/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
@@ -527,13 +528,14 @@ async function verifyHeadToHead(channel) {
         const clipped=[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1||e.getBoundingClientRect().right>e.closest('article').getBoundingClientRect().right+1).map(e=>e.textContent)
           .concat([...document.querySelectorAll('#comparison-panel article, #comparison-panel')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>'overflow:'+e.tagName));
         return {boxes:Object.fromEntries(boxes),overlaps,clipped,docW:document.documentElement.scrollWidth,
-          select:r('#focus'),stacked:getComputedStyle(document.querySelector('.dashboard')).gridTemplateRows==='none'};});
+          select:r('#focus'),stacked:matchMedia('(max-width:1199px),(max-height:799px),(max-width:1799px) and (max-height:950px)').matches};});
       assert.ok(m.docW<=width,`${where}: no horizontal scrolling`);
       assert.deepEqual(m.overlaps,[],`${where}: panels overlap`);
       assert.deepEqual(m.clipped,[],`${where}: no clipped Head-to-Head values`);
       assert.ok(m.boxes['.standings-panel'].height>100&&m.boxes['.map-panel'].height>100&&m.boxes['.fuel-panel'].height>100&&m.boxes['#weather-panel'].height>50,`${where}: other panels keep their space`);
       assert.ok(m.select&&m.select.left>=0&&m.select.right<=width&&m.select.top>=0,`${where}: focus selector reachable`);
       assert.ok(m.boxes['#comparison-panel'].hidden<=8,`${where}: Head-to-Head not cut (${m.boxes['#comparison-panel'].hidden}px)`);
+      assert.equal(m.stacked,width<1800,`${where}: stacked layout detection`);
       if (m.stacked) {
         assert.ok(m.boxes['#comparison-panel'].top>=m.boxes['.focus-panel'].bottom-1,`${where}: Head-to-Head follows the Focus panel`);
         assert.ok(m.boxes['#comparison-panel'].bottom<=height,`${where}: Head-to-Head fully on the first screen (bottom ${Math.round(m.boxes['#comparison-panel'].bottom)} of ${height})`);
@@ -558,7 +560,7 @@ async function verifyHeadToHead(channel) {
       await page.screenshot({path:path.join(output,`engineer-h2h-withheld-${where}.png`)});
     }
     // Scenario C: a stop on the last completed laps withholds the delta although the car is on track.
-    Object.assign(P[3],{in_pits:false,pitstops:2,last_pit_lap:27});
+    Object.assign(P[3],{in_pits:false,pitstops:2,last_pit_lap:30});
     await page.waitForFunction(()=>/recent pit stop/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
     assert.match(await text('Behind'),/Δ: recent pit stop/);
     assert.deepEqual(problems,[],'no JavaScript errors');

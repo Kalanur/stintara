@@ -361,9 +361,25 @@ function intervalUnknownWhy(p, focus, race, offset) {
 // completed lap (the stop counter is a persisted checkpoint, so in/out lap is excluded with a margin of two laps).
 const PIT_LAP_MARGIN = 2;
 const H2H_DELTA_REASON = {time: 'no last lap time', pit: 'car in pits', stop: 'recent pit stop', stoplap: 'stop lap unknown'};
+// The persisted checkpoint can trail the live stop counter (the newest stop may not be in lap history yet). This browser
+// therefore also remembers, per participant, the completed-lap count at which it last saw the car in the pits or saw
+// the stop counter rise. It starts empty on every page load: a car that pitted before the page opened relies on the
+// checkpoint alone.
+const pitSeenLap = new Map(), pitSeenStops = new Map();
+function observePits(participants) {
+  for (const p of participants || []) {
+    if (!p || typeof p.id !== 'string' || !Number.isSafeInteger(p.total_laps)) continue;
+    const before = pitSeenStops.get(p.id), counterRose = Number.isSafeInteger(before) && Number.isSafeInteger(p.pitstops) && p.pitstops > before;
+    if (p.in_pits === true || counterRose) pitSeenLap.set(p.id, p.total_laps);
+    if (Number.isSafeInteger(p.pitstops)) pitSeenStops.set(p.id, p.pitstops);
+  }
+}
 function pitAffectedLap(p) {
+  if (!Number.isSafeInteger(p.total_laps)) return null;
+  const seen = pitSeenLap.get(p.id);
+  if (Number.isSafeInteger(seen) && seen <= p.total_laps && p.total_laps - seen <= PIT_LAP_MARGIN) return 'stop';
   if (!Number.isSafeInteger(p.pitstops) || p.pitstops <= 0) return null;       // none, or counter unknown: nothing to exclude
-  if (!validPosition(p.last_pit_lap) || !Number.isSafeInteger(p.total_laps)) return 'stoplap';
+  if (!validPosition(p.last_pit_lap)) return 'stoplap';
   return p.total_laps - p.last_pit_lap <= PIT_LAP_MARGIN ? 'stop' : null;
 }
 function lapTimeDelta(p, focus) {
@@ -373,8 +389,8 @@ function lapTimeDelta(p, focus) {
   if (p.in_pits === true || focus.in_pits === true) return {reason: 'pit'};
   const affected = pitAffectedLap(p) || pitAffectedLap(focus);
   if (affected) return {reason: affected};
-  const otherClass = typeof p.vehicle_class === 'string' && typeof focus.vehicle_class === 'string' &&
-    p.vehicle_class.trim() !== '' && p.vehicle_class.trim() !== focus.vehicle_class.trim();
+  const cls = c => typeof c.vehicle_class === 'string' ? c.vehicle_class.trim() : '';
+  const otherClass = cls(p) !== '' && cls(focus) !== '' && cls(p) !== cls(focus);
   // Millisecond rounding avoids float noise such as 0.30000000000000004.
   return {value: Math.round((p.last_lap_time - focus.last_lap_time) * 1000) / 1000, otherClass,
     sameLap: Number.isSafeInteger(p.total_laps) && p.total_laps === focus.total_laps};
@@ -1232,6 +1248,7 @@ async function refresh() {
     }
     reconcileVehicles(d);
     latestData = d;
+    observePits(d.participants);
     syncFocusURL();
     renderSession(d);
     ensureVehicleLoop(d);
