@@ -11,6 +11,7 @@ Wire facts used (observed in private captures, not a published contract):
 """
 import json
 import math
+import re
 from collections import Counter
 
 from tools.replay.format import WIRE, FormatError, validate_header
@@ -52,20 +53,17 @@ def lines(stream):
             yield raw
 
 
+# The recorder writes records as {"record_type":"message","t":<json number>,"message":...}. Only that exact prefix with
+# a strict JSON number (no sign, leading zeros or trailing characters) is trusted; anything else takes the full parse.
+TIME_PREFIX = re.compile(rb'\{"record_type":"message","t":(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?),')
+
+
 def fast_time(raw):
     """Recorder time from the line prefix, without parsing the payload. None when it is not a plain finite number."""
-    head = raw[:96]
-    start = head.find(b'"t":')
-    if start < 0:
+    match = TIME_PREFIX.match(raw[:96])
+    if match is None:
         return None
-    start += 4
-    end = start
-    while end < len(head) and head[end:end + 1] in b"0123456789.eE+-":
-        end += 1
-    try:
-        value = float(head[start:end])
-    except ValueError:
-        return None
+    value = float(match.group(1))
     return value if math.isfinite(value) and value >= 0 else None
 
 

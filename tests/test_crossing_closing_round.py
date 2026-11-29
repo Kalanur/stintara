@@ -11,7 +11,7 @@ from tests.test_crossing_final_round import poison
 from tools.crossing import cli
 from tools.crossing.detector import Detector
 from tools.crossing.lmu_raw import fast_time, read
-from tools.crossing.model import ClockObs, TelemetryObs
+from tools.crossing.model import ClockObs, PhaseObs, ScoringObs, TelemetryObs
 
 GAP = 0.3125                                   # 5 samples: inside the 0.5 s neighbour limit
 
@@ -147,3 +147,71 @@ def test_bulk_payloads_are_still_never_parsed_and_their_clock_is_validated():
     events = list(read(io.BytesIO(header + garbage + b"\n" + b'{"record_type":"message","t":-1,"message":{'
                                   b'"type":"AllDriversUpdate"}}\n'), stats))
     assert [type(e).__name__ for e in events] == ["ClockObs"] and stats["type:AllDriversUpdate"] == 1
+
+
+# ---------------------------------------------------------------- round 4: window closed by recorder time alone
+def clock_tail_events(*, exact=False):
+    """Interpolated (or exact) crossing, scoring tick closed, telemetry and scoring end; only ignored lines follow."""
+    crossing = 10.0 if exact else 10.03
+    events = build((crossing,))
+    horizon = crossing + 0.45                                  # scoring ends once the counter's tick is closed
+    kept = [e for e in events if not (isinstance(e, TelemetryObs) and e.et > crossing_time(10.0) + DT)
+            and not (isinstance(e, ScoringObs) and e.rec_t > horizon)
+            and not (isinstance(e, PhaseObs) and e.rec_t > horizon)]
+    last = max(e.rec_t for e in kept)
+    return kept + [ClockObs(last + step) for step in (0.5, 1.0, 1.5, 2.0)]
+
+
+@pytest.mark.parametrize("exact", [False, True], ids=["interpolated", "exact_hit"])
+def test_a_window_closed_only_by_ignored_lines_is_decided_not_discarded(exact):
+    detector, report = run(clock_tail_events(exact=exact))
+    assert report["provenance"]["continuity"]["break_reasons"] == {}
+    assert detector.pendings == []
+    assert len(candidates(report)) == 1 and "stream_ended_unresolved" not in reasons(report)
+
+
+def test_mutation_when_clock_events_never_resolve_the_tail_regression_would_fail(monkeypatch):
+    original_feed, original_finish = Detector.feed, Detector.finish
+
+    def blind(method):
+        def wrapper(self, *args):
+            self._resolve = lambda: None
+            try:
+                return method(self, *args)
+            finally:
+                del self._resolve
+        return wrapper
+
+    monkeypatch.setattr(Detector, "feed", lambda self, event: blind(original_feed)(self, event)
+                        if isinstance(event, ClockObs) else original_feed(self, event))
+    monkeypatch.setattr(Detector, "finish", blind(original_finish))
+    _, report = run(clock_tail_events())
+    assert candidates(report) == [] and reasons(report) == ["stream_ended_unresolved"]
+
+
+# ---------------------------------------------------------------- round 4: strict recorder time on the fast path
+@pytest.mark.parametrize("bad", ["1000oops", "+1000", "01000", "1000 ", "0x10", "1e", ".5", "-0.5", "1e999", "NaN"])
+def test_fast_time_trusts_only_a_strict_json_number_in_the_recorder_field(bad):
+    assert fast_time(('{"record_type":"message","t":%s,"message":{"type":"AllDriversUpdate"}}' % bad).encode()) is None
+
+
+def test_fast_time_ignores_nested_or_reordered_time_fields():
+    nested = b'{"record_type":"message","extra":{"t":1000},"t":0.25,"message":{"type":"AllDriversUpdate"}}'
+    assert fast_time(nested) is None                       # not the canonical prefix: the full parse decides
+    assert fast_time(b'{"record_type":"message","t":0.25,"message":{"type":"AllDriversUpdate"}}') == 0.25
+    assert fast_time(b'{"record_type":"message","t":3,"message":{}}') == 3.0
+    assert fast_time(b'{"record_type":"message","t":1.5e2,"message":{}}') == 150.0
+
+
+def test_malformed_time_on_an_ignored_line_is_an_invalid_line_not_a_phantom_outage(tmp_path):
+    lines = [live_pair(0.0), '{"record_type":"message","t":1000oops,"message":{"type":"AllDriversUpdate"}}\n',
+             '{"record_type":"message","extra":{"t":1000},"t":0.25,"message":{"type":"AllDriversUpdate"}}\n',
+             live_pair(0.5)]
+    source = tmp_path / "bad-time.jsonl"
+    source.write_text(HEADER + "".join(lines), encoding="utf-8")
+    report = cli.analyse(source)
+    assert report["input"]["invalid_lines"] == 1                                     # the 1000oops line, counted
+    assert report["provenance"]["continuity"]["break_reasons"] == {}
+    for name in ("scoring", "telemetry"):
+        assert report["source_freshness"][name]["gaps_over_limit"] == 0
+    assert report["source_freshness"]["recorder"]["max_gap_s"] < 1.0                 # the nested 1000 was not used

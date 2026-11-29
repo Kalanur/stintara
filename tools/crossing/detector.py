@@ -17,7 +17,7 @@ import random
 from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 
-from .model import LinkObs, PhaseObs, ScoringObs, SessionMeta, TelemetryObs
+from .model import ClockObs, LinkObs, PhaseObs, ScoringObs, SessionMeta, TelemetryObs
 from .stats import dispersion, summary
 
 SCHEMA = "crossing-evidence-diagnostic-v1"
@@ -291,6 +291,8 @@ class Detector:
             self.counters["link_events"] += 1
             if not event.connected:
                 self._break("game_disconnected", rec_t)
+        elif isinstance(event, ClockObs):
+            self._resolve()  # a finalisation window may close through recorder time alone
 
     def _freshness(self, source, rec_t, final=False):
         """Per-source silence, independent for scoring and telemetry and apart from global recorder continuity.
@@ -322,6 +324,7 @@ class Detector:
     def finish(self):
         if self.last_rec is not None:
             self._freshness(None, self.last_rec, final=True)
+            self._resolve()  # windows that the last recorder time has closed are decided, not discarded
         for pending in self.pendings:
             self._reject_unresolved(pending, "stream_ended_unresolved")
         self.pendings = []
