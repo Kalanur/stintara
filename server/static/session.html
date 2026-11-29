@@ -150,11 +150,13 @@ summary{cursor:pointer;color:var(--muted)}
 .h2h h3{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.08em}
 .h2h dl{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin:6px 0 0;font-size:13px}
 .h2h dd{margin:0;text-align:right}
+.h2h dd .why{white-space:normal;line-height:1.2}
+.h2h .why-line{margin:4px 0 0;font-size:11px;line-height:1.25;color:var(--attention)}
 .comparison-note{font-size:12px;color:var(--muted)}
 footer{font-size:11px;color:var(--muted);text-align:right;padding-top:4px;overflow-wrap:anywhere}
 
 @media(min-width:1200px) and (min-height:951px),(min-width:1800px) and (min-height:800px){body{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden}
-.dashboard{height:100%;overflow:hidden;grid-template-rows:auto auto minmax(100px,1fr) auto 180px}
+.dashboard{height:100%;overflow:hidden;grid-template-rows:auto auto minmax(100px,1fr) auto 192px}
 /* The map takes the height the former right-column Focus panel used; Focus becomes a slim strip above the field. */
 .focus-panel{grid-column:1;grid-row:2;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);column-gap:18px;align-items:start;padding-top:8px;padding-bottom:8px}
 .focus-panel>h2{grid-column:1/-1;margin:0 0 2px}
@@ -169,8 +171,12 @@ footer{font-size:11px;color:var(--muted);text-align:right;padding-top:4px;overfl
 .comparison-panel h2,.comparison-note{display:inline}
 .comparison-note{margin-left:12px}
 .h2h{margin-top:4px}
-.h2h dl{grid-template-columns:max-content minmax(0,1fr) max-content auto;column-gap:6px}
+/* Value columns never shrink below their content (wider Linux fonts clipped the last-lap time next to the Δ value). */
+.h2h dl{grid-template-columns:max-content minmax(max-content,1fr) max-content minmax(max-content,1fr);column-gap:6px}
 .h2h dd{white-space:nowrap}
+/* Role and name share one line to keep the fixed-height desktop row compact. */
+.h2h h3,.h2h article>strong{display:inline;margin:0}
+.h2h h3::after{content:' · ';color:var(--muted)}
 .fuel-panel{max-height:clamp(390px,calc(100dvh - 760px),470px)}
 }
 
@@ -178,7 +184,7 @@ footer{font-size:11px;color:var(--muted);text-align:right;padding-top:4px;overfl
 @media(min-width:1800px) and (min-height:800px) and (max-height:950px){
 body{padding-top:8px}
 .toolbar{padding-bottom:6px}
-.dashboard{gap:8px;grid-template-rows:auto auto minmax(100px,1fr) auto 172px}
+.dashboard{gap:8px;grid-template-rows:auto auto minmax(100px,1fr) auto 184px}
 .panel,.session-header{padding-top:8px;padding-bottom:8px}
 .standings-panel{padding:0}
 .panel-heading{padding:8px 12px}
@@ -202,8 +208,9 @@ body{padding-top:8px}
 .standings-panel{max-height:65vh}
 .map-panel{min-height:160px}
 .focus-panel{order:1}
-.standings-panel{order:2}
-.comparison-panel{order:3}
+/* Head-to-Head sits directly under the Focus strip so it is on the first screen at 1366x768 / 1280x800; the full field follows. */
+.comparison-panel{order:2}
+.standings-panel{order:3}
 .fuel-panel{order:4;max-height:none}
 .weather-panel{order:5}
 .map-panel{order:6}
@@ -333,6 +340,74 @@ function intervalToFocus(p, focus, race) {
   if (focus.interval_preceding_id === p.id && intervalText(focus, race) !== '—') return -focus.interval;
   return null;
 }
+// Head-to-Head: why a signed interval to the focus is unknown. Only server-supplied reasons and the visible pit state are
+// used; the text names a fact that is on screen, never a guessed cause. `pair follower` = the car of the two that runs
+// behind the other (the server computes the interval on that car).
+const H2H_INTERVAL_REASON = {lapped: 'lapped: no reliable time', laps: 'different lap counts',
+  gap: 'no valid gap', position: 'no unique adjacent position'};
+function intervalUnknownWhy(p, focus, race, offset) {
+  if (!race) return 'race sessions only';
+  if (!p) return '';
+  const follower = offset === -1 ? focus : p;     // Ahead card: the focus follows; Behind card: the other car follows
+  const parts = [];
+  const pits = [focus, p].filter(c => c && c.in_pits === true).length;
+  if (pits) parts.push(pits === 2 ? 'both cars in pits' : `${focus.in_pits === true ? 'focus' : 'other car'} in pits`);
+  if (Object.hasOwn(H2H_INTERVAL_REASON, follower.interval_reason)) parts.push(H2H_INTERVAL_REASON[follower.interval_reason]);
+  return parts.join(' · ') || 'not reported';
+}
+// Lap-time delta: last completed lap of the other car minus last completed lap of the focus. It compares two lap times,
+// it is NOT a measured change of the gap between the cars. The provider reports no lap validity, so the only exclusions are
+// the ones that are provable from the data: no positive time, a car in the pits, and a pit stop that may belong to the last
+// completed lap (the stop counter is a persisted checkpoint, so in/out lap is excluded with a margin of two laps).
+const PIT_LAP_MARGIN = 2;
+const H2H_DELTA_REASON = {time: 'no last lap time', pit: 'car in pits', stop: 'recent pit stop', stoplap: 'stop lap unknown'};
+// The persisted checkpoint can trail the live stop counter (the newest stop may not be in lap history yet). This browser
+// therefore also remembers, per participant, the completed-lap count at which it last saw the car in the pits or saw
+// the stop counter rise. It starts empty on every page load: a car that pitted before the page opened relies on the
+// checkpoint alone.
+const pitSeenLap = new Map(), pitSeenStops = new Map();
+function observePits(participants) {
+  for (const p of participants || []) {
+    if (!p || typeof p.id !== 'string' || !Number.isSafeInteger(p.total_laps)) continue;
+    const before = pitSeenStops.get(p.id), counterRose = Number.isSafeInteger(before) && Number.isSafeInteger(p.pitstops) && p.pitstops > before;
+    if (p.in_pits === true || counterRose) pitSeenLap.set(p.id, p.total_laps);
+    if (Number.isSafeInteger(p.pitstops)) pitSeenStops.set(p.id, p.pitstops);
+  }
+}
+function pitAffectedLap(p) {
+  if (!Number.isSafeInteger(p.total_laps)) return null;
+  const seen = pitSeenLap.get(p.id);
+  if (Number.isSafeInteger(seen) && seen <= p.total_laps && p.total_laps - seen <= PIT_LAP_MARGIN) return 'stop';
+  if (!Number.isSafeInteger(p.pitstops) || p.pitstops <= 0) return null;       // none, or counter unknown: nothing to exclude
+  if (!validPosition(p.last_pit_lap)) return 'stoplap';
+  return p.total_laps - p.last_pit_lap <= PIT_LAP_MARGIN ? 'stop' : null;
+}
+function lapTimeDelta(p, focus) {
+  if (!p || !focus || p.id === focus.id) return null;
+  const positive = v => Number.isFinite(v) && v > 0;
+  if (!positive(p.last_lap_time) || !positive(focus.last_lap_time)) return {reason: 'time'};
+  if (p.in_pits === true || focus.in_pits === true) return {reason: 'pit'};
+  const affected = pitAffectedLap(p) || pitAffectedLap(focus);
+  if (affected) return {reason: affected};
+  const cls = c => typeof c.vehicle_class === 'string' ? c.vehicle_class.trim() : '';
+  const otherClass = cls(p) !== '' && cls(focus) !== '' && cls(p) !== cls(focus);
+  // Millisecond rounding avoids float noise such as 0.30000000000000004.
+  return {value: Math.round((p.last_lap_time - focus.last_lap_time) * 1000) / 1000, otherClass,
+    sameLap: Number.isSafeInteger(p.total_laps) && p.total_laps === focus.total_laps};
+}
+function lapDeltaCell(p, focus) {
+  const d = lapTimeDelta(p, focus);
+  if (!d || d.reason) return '—';
+  const sign = d.value > 0 ? '+' : d.value < 0 ? '-' : '±';
+  return `${sign}${Math.abs(d.value).toFixed(3)} s <span class="why">${d.value > 0 ? 'slower' : d.value < 0 ? 'faster' : 'equal'}</span>`;
+}
+// Why the delta is missing, or what limits its comparability. Empty when the plain value needs no caveat.
+function lapDeltaNote(p, focus) {
+  const d = lapTimeDelta(p, focus);
+  if (!d) return '';
+  if (d.reason) return H2H_DELTA_REASON[d.reason];
+  return [d.sameLap ? '' : 'different lap counts', d.otherClass ? 'other class' : ''].filter(Boolean).join(', ');
+}
 function clockText(value) {
   if (!Number.isFinite(value) || value < 0) return '—';
   const whole = Math.floor(value);
@@ -455,17 +530,27 @@ function relativeWidget(participants, focusId) {
     ${rows.length ? `<div id="relative-scroll" class="table-scroll" tabindex="0" role="region" aria-label="Relative standings"><table><thead><tr><th>P</th><th>Driver</th>${hideClass ? '' : '<th>Class</th>'}<th>Completed laps</th><th>Last</th><th>Best</th><th>Pit</th><th>Interval</th></tr></thead>
     <tbody>${rows.map(p => `<tr class="${p.id === focusId ? 'focus' : ''}"><td>${esc(p.position)}</td><td>${esc(p.display_name)}${p.id === focusId ? ' · Focus' : ''}</td>${hideClass ? '' : `<td>${esc(p.vehicle_class || '—')}</td>`}${timingCells(p)}</tr>`).join('')}</tbody></table></div>` : '<p>Choose a participant to see relative standings.</p>'}</section>`;
 }
-function comparisonCard(label, p, focus, race, hideClass=false) {
-  return `<article class="${label === 'Focus' ? 'focus' : ''}"><h3>${label}</h3>${p ? `<strong>${esc(p.display_name)}</strong><dl>
-    <dt>Position</dt><dd>${esc(p.position)}</dd>${hideClass ? '' : `<dt>Class</dt><dd>${esc(p.vehicle_class || '—')}</dd>`}
-    <dt>Last</dt><dd>${lapTime(p.last_lap_time, p.last_lap_class)}</dd><dt>Best</dt><dd>${bestTime(p)}</dd>
-    <dt>Interval to focus</dt><dd>${seconds(intervalToFocus(p, focus, race), true)}</dd></dl>` : '<p>—</p>'}</article>`;
+function comparisonCard(label, p, focus, race, hideClass=false, offset=0) {
+  const isFocus = label === 'Focus';
+  const interval = isFocus ? null : intervalToFocus(p, focus, race);
+  // The Focus card keeps the same rows (as dashes) so the three cards stay aligned.
+  const rows = `<dt>Interval to focus</dt><dd>${interval !== null ? seconds(interval, true) : '—'}</dd>
+    <dt title="Other car's last lap minus the focus's last lap. A lap-time comparison, not a measured gap change.">Last-lap Δ</dt><dd>${isFocus ? '—' : lapDeltaCell(p, focus)}</dd>`;
+  // Reasons and caveats get their own full-width line: they are long and must never squeeze the value columns.
+  const notes = isFocus ? [] : [interval === null ? ['Interval', intervalUnknownWhy(p, focus, race, offset)] : null,
+    ['Δ', lapDeltaNote(p, focus)]].filter(n => n && n[1]);
+  const missing = focus ? 'no unique car at this position' : 'choose a focus';
+  return `<article class="${isFocus ? 'focus' : ''}"><h3>${label}</h3>${p ? `<strong>P${esc(p.position)} · ${esc(p.display_name)}</strong><dl>
+    ${hideClass ? '' : `<dt>Class</dt><dd>${esc(p.vehicle_class || '—')}</dd>`}
+    <dt>Last</dt><dd>${lapTime(p.last_lap_time, p.last_lap_class)}</dd><dt>Best</dt><dd>${bestTime(p)}</dd>${rows}</dl>
+    ${notes.length ? `<p class="why-line">${notes.map(([k, v]) => `${k}: ${esc(v)}`).join(' · ')}</p>` : ''}`
+    : `<p>— <span class="why">${missing}</span></p>`}</article>`;
 }
 function headToHeadWidget(participants, focusId, race=false) {
   const hideClass = singleClass(participants) !== null;
   const focus = participantById(participants, focusId);
-  return `<section><h2>Head-to-Head</h2><p class="comparison-note">Adjacent provider positions, not physical order. Signed intervals to focus; unknown when not comparable.</p><div class="h2h">
-    ${comparisonCard('Ahead', uniquePositionNeighbor(participants, focus, -1), focus, race, hideClass)}${comparisonCard('Focus', focus, focus, race, hideClass)}${comparisonCard('Behind', uniquePositionNeighbor(participants, focus, 1), focus, race, hideClass)}</div></section>`;
+  return `<section><h2>Head-to-Head</h2><p class="comparison-note">Adjacent provider positions, not physical order · Last-lap Δ (other car minus focus) compares lap times; it is not a gap change.</p><div class="h2h">
+    ${comparisonCard('Ahead', uniquePositionNeighbor(participants, focus, -1), focus, race, hideClass, -1)}${comparisonCard('Focus', focus, focus, race, hideClass)}${comparisonCard('Behind', uniquePositionNeighbor(participants, focus, 1), focus, race, hideClass, 1)}</div></section>`;
 }
 
 const fuelNumber = (value, unit='', digits=2) => Number.isFinite(value) ? value.toFixed(digits)+unit : '—';
@@ -1163,6 +1248,7 @@ async function refresh() {
     }
     reconcileVehicles(d);
     latestData = d;
+    observePits(d.participants);
     syncFocusURL();
     renderSession(d);
     ensureVehicleLoop(d);
