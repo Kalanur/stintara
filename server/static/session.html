@@ -171,7 +171,8 @@ footer{font-size:11px;color:var(--muted);text-align:right;padding-top:4px;overfl
 .comparison-panel h2,.comparison-note{display:inline}
 .comparison-note{margin-left:12px}
 .h2h{margin-top:4px}
-.h2h dl{grid-template-columns:max-content minmax(0,1fr) max-content auto;column-gap:6px}
+/* Value columns never shrink below their content (wider Linux fonts clipped the last-lap time next to the Δ value). */
+.h2h dl{grid-template-columns:max-content minmax(max-content,1fr) max-content minmax(max-content,1fr);column-gap:6px}
 .h2h dd{white-space:nowrap}
 /* Role and name share one line to keep the fixed-height desktop row compact. */
 .h2h h3,.h2h article>strong{display:inline;margin:0}

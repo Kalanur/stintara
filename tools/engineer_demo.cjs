@@ -510,7 +510,7 @@ async function verifyHeadToHead(channel) {
     const text=async name=>(await card(name).innerText()).replace(/\s+/g,' ');
     // Scenario A: both neighbours on track with a measured interval: delta shown next to it, never instead of it.
     P[1].in_pits=false; Object.assign(P[3],{pitstops:1,last_pit_lap:5});
-    for (const [width,height] of [[1366,768],[1280,800],[1920,911]]) {
+    for (const [width,height] of [[1366,768],[1280,800],[1920,911],[2560,1271]]) {
       await page.setViewportSize({width,height});
       await page.waitForFunction(()=>/-0\.100 s/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
       const where=`${width}x${height}`;
@@ -524,7 +524,8 @@ async function verifyHeadToHead(channel) {
         const overlaps=[];
         for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i][1],b=boxes[j][1];
           if(a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1)overlaps.push(boxes[i][0]+' x '+boxes[j][0]);}
-        const clipped=[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent);
+        const clipped=[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1||e.getBoundingClientRect().right>e.closest('article').getBoundingClientRect().right+1).map(e=>e.textContent)
+          .concat([...document.querySelectorAll('#comparison-panel article, #comparison-panel')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>'overflow:'+e.tagName));
         return {boxes:Object.fromEntries(boxes),overlaps,clipped,docW:document.documentElement.scrollWidth,
           select:r('#focus'),stacked:getComputedStyle(document.querySelector('.dashboard')).gridTemplateRows==='none'};});
       assert.ok(m.docW<=width,`${where}: no horizontal scrolling`);
@@ -542,7 +543,7 @@ async function verifyHeadToHead(channel) {
     }
     // Scenario B: the car behind is lapped and in the pits: no interval, no delta, each with a visible reason.
     Object.assign(P[3],{in_pits:true,interval:null,interval_preceding_id:null,interval_reason:'lapped'});
-    for (const [width,height] of [[1366,768],[1280,800],[1920,911]]) {
+    for (const [width,height] of [[1366,768],[1280,800],[1920,911],[2560,1271]]) {
       await page.setViewportSize({width,height});
       await page.waitForFunction(()=>/car in pits/.test(document.querySelector('#comparison-panel')?.innerText||''),null,{timeout:6000});
       const where=`${width}x${height}`, behind=await text('Behind');
@@ -552,7 +553,7 @@ async function verifyHeadToHead(channel) {
       assert.match(await text('Ahead'),/Last-lap Δ -0\.100 s faster/,`${where}: the other neighbour is unaffected`);
       const docW=await page.evaluate(()=>document.documentElement.scrollWidth);
       assert.ok(docW<=width,`${where}: no horizontal scrolling`);
-      const clipped=await page.evaluate(()=>[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent));
+      const clipped=await page.evaluate(()=>[...document.querySelectorAll('#comparison-panel dd')].filter(e=>e.scrollWidth>e.clientWidth+1||e.getBoundingClientRect().right>e.closest('article').getBoundingClientRect().right+1).concat([...document.querySelectorAll('#comparison-panel article, #comparison-panel')].filter(e=>e.scrollWidth>e.clientWidth+1)).map(e=>e.textContent.slice(0,40)));
       assert.deepEqual(clipped,[],`${where}: reasons are not clipped`);
       await page.screenshot({path:path.join(output,`engineer-h2h-withheld-${where}.png`)});
     }
@@ -615,7 +616,10 @@ async function verifyStrategyUx(channel) {
 
 module.exports={engineerDemo};
 if(require.main===module) {
-  if(process.argv.includes('--viewports')) {
+  if(process.argv.includes('--head-to-head')) {
+    const index=process.argv.indexOf('--browser');
+    verifyHeadToHead(index<0?undefined:process.argv[index+1]).catch(error=>{console.error(error);process.exitCode=1;});
+  } else if(process.argv.includes('--viewports')) {
     const index=process.argv.indexOf('--browser');
     verifyViewports(index<0?undefined:process.argv[index+1]).then(()=>verifyPrerace(index<0?undefined:process.argv[index+1])).then(()=>verifyStrategyUx(index<0?undefined:process.argv[index+1])).then(()=>verifyHeadToHead(index<0?undefined:process.argv[index+1])).catch(error=>{console.error(error);process.exitCode=1;});
   } else if(process.argv.includes('--screenshot') && process.argv.includes('--track-scenarios')) {
