@@ -1034,13 +1034,13 @@ test('STR-001: reserve-only and uncertain finishes are advisory, a genuine short
   d.reserve_shortfall = [{resource_kind: 'fuel', laps: .4}]; d.possible_shortfall = [];
   let html = h.strategyWidget(d);
   assert.match(html, /No stop required · reserve below target/); assert.match(html, /strategy-attention/);
-  assert.match(html, /Projected finish ≈ L41–L42/); assert.doesNotMatch(html, /strategy-danger|BOX THIS LAP|Resource stop required/);
+  assert.match(html, /Projected finish ≈ L41–L43/); assert.doesNotMatch(html, /strategy-danger|BOX THIS LAP|Resource stop required/);
   assert.match(html, /safety reserve is not fully covered\. No stop is required/);
   assert.match(html, /Fuel reserve short by 0\.4 laps · finish still reachable/);
   d.finish_certain = false; d.possible_shortfall = [{resource_kind: 'energy', laps: .3}];
   html = h.strategyWidget(d);
-  assert.match(html, /depends on the lap the flag falls; no stop is required now/);
-  assert.match(html, /would be short by 0\.3 laps if the finish is the conservative bound/);
+  assert.match(html, /latest possible one \(L43\)\. Whether a stop is needed depends on the lap the flag falls; no stop is required now/);
+  assert.match(html, /would be short by 0\.3 laps if the finish is the latest possible lap \(L43\)/);
   d.lap_phase_known = false; assert.match(h.strategyWidget(d), /\(lap position unknown\)/);
   // A genuine shortage keeps the danger copy and says what the number means.
   d.status = 'finish_shortfall'; d.shortfall = [{resource_kind: 'fuel', laps: .5, includes_reserve: false}];

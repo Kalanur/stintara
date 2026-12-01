@@ -611,8 +611,9 @@ function strategyWidget(d, ctx = {}) {
   const finish=d.finish_projection || {};
   const lap=value=>Number.isSafeInteger(value)&&value>=0?`L${value}`:'—';
   // A timed finish is a range: earliest crossing after the clock .. conservative bound (the flag falls at the leader's crossing).
-  const finishText=finish.kind==='timed_estimate'&&Number.isSafeInteger(finish.finish_lap_min)&&finish.finish_lap_min<finish.finish_lap
-    ?`${lap(finish.finish_lap_min)}–${lap(finish.finish_lap)}`:lap(finish.finish_lap);
+  const latest=Number.isSafeInteger(finish.finish_lap_max)&&finish.finish_lap_max>=finish.finish_lap?finish.finish_lap_max:finish.finish_lap;
+  const finishText=finish.kind==='timed_estimate'&&Number.isSafeInteger(finish.finish_lap_min)&&finish.finish_lap_min<latest
+    ?`${lap(finish.finish_lap_min)}–${lap(latest)}`:lap(finish.finish_lap);
   const instructions=lmu && settings?.provider==='lmu' ? `<div class="resource-settings"><h3>LMU PIT SETTINGS</h3>
     ${settings.energy_kind==='VIRTUAL_ENERGY' ? `<strong>SET VE TO ${fuelNumber(settings.ve_target_percent,'%',0)} · FUEL RATIO ${fuelNumber(settings.fuel_ratio_l_per_percent_ve,'',2)}</strong>` : `<strong>SET FUEL TO ${fuelNumber(settings.fuel_target_l,' L',1)}</strong>`}
     <p>${settings.energy_kind==='VIRTUAL_ENERGY'?`Fuel target ≈ ${fuelNumber(settings.resulting_fuel_target_l,' L',1)} · `:''}Projected fuel out ≈ ${fuelNumber(settings.projected_fuel_out_l,' L',1)}</p>
@@ -641,7 +642,7 @@ function strategyWidget(d, ctx = {}) {
       :'The range ends before the finish: stop no later than the latest resource-safe stop lap.',
     no_stop_required:()=>'The range covers the finish including the reserve.',
     finish_reachable_low_reserve:()=>d.finish_certain===false
-      ?'The range reaches the earliest possible finish but not the conservative one. Whether a stop is needed depends on the lap the flag falls; no stop is required now.'
+      ?`The range reaches the earliest possible finish but not the latest possible one (${lap(latest)}). Whether a stop is needed depends on the lap the flag falls; no stop is required now.`
       :'The range reaches the finish, but the safety reserve is not fully covered. No stop is required; save resources if you can.'};
   const why=hints[d.status]?`<p class="strategy-why muted">${hints[d.status]()}</p>`:'';
   const energyName=ve?'Virtual Energy':'Energy', hasEnergy=Boolean(energy);
@@ -670,7 +671,7 @@ function strategyWidget(d, ctx = {}) {
     ${(d.at_pit||[]).length?`<p>At pit: ${d.at_pit.map(r=>`${label(r.resource_kind)} ≈ ${amount(r.resource_kind,r.amount)}`).join(' · ')}</p>`:''}
     ${(d.shortfall||[]).map(r=>`<p class="strategy-danger">${label(r.resource_kind)} short by ${fuelNumber(r.laps,' laps',1)}${r.includes_reserve===false?' (to the earliest possible finish)':' (including reserve)'}</p>`).join('')}
     ${(d.reserve_shortfall||[]).map(r=>`<p class="muted">${label(r.resource_kind)} reserve short by ${fuelNumber(r.laps,' laps',1)} · finish still reachable</p>`).join('')}
-    ${(d.possible_shortfall||[]).map(r=>`<p class="muted">${label(r.resource_kind)} would be short by ${fuelNumber(r.laps,' laps',1)} if the finish is the conservative bound</p>`).join('')}
+    ${(d.possible_shortfall||[]).map(r=>`<p class="muted">${label(r.resource_kind)} would be short by ${fuelNumber(r.laps,' laps',1)} if the finish is the latest possible lap (${lap(latest)})</p>`).join('')}
     ${instructions}
     <details id="strategy-diagnostics"><summary id="strategy-toggle">Resource diagnostics / provider comparison</summary>
     <p class="muted">Energy checkpoints are not verified clean laps. LMU current Fuel Ratio is unavailable. Timed finish is estimated.</p>

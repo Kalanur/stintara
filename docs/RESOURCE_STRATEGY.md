@@ -69,7 +69,7 @@ on a circuit with varying speed. Unknown position counts as 0 (the car just cros
 
 Fuel and VE are judged independently (`d` is the minimum of both). A manual `planned_stop_lap` keeps its
 previous behaviour. The reserve is unchanged and not configurable (a configurable reserve is a possible follow-up;
-it must never hide a real shortfall). A green `no_stop_required` implies that even the strict worst case is reachable.
+it must never hide a real shortfall). A green `no_stop_required` implies that even the strict worst case is reachable. The page shows the range as `finish_lap_min`–`finish_lap_max` and names the latest possible lap in its warnings.
 
 **Known limit.** Because the position in time is unknown, the earliest finish dips by one lap late in a lap and
 status can alternate between the advisory and the stop statuses when the range is within about one lap of the
