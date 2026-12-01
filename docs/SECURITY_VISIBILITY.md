@@ -1,7 +1,7 @@
 # Public session visibility (SEC-002)
 
 Status: implemented on branch `claude/sec-002-session-history-1b88b7`, verified by `tests/test_visibility.py`.
-Not yet reviewed independently or deployed. Context: SEC-001 / issue #81.
+Independent Codex security review of implementation head `622d4dabf8b0de536b7ccfd71b2da56fb944461b` completed with no findings; deployment not performed. Context: SEC-001 / issue #81.
 
 ## Product decision (test phase, no user accounts)
 
