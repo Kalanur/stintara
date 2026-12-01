@@ -5,10 +5,19 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from server.app import history, main
+from server.app import history, main, visibility
 from server.app.uuid7 import uuid7
 
 T0 = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def clock_inside_window(monkeypatch):
+    """The synthetic sessions below are dated around T0; pin the database clock a day later so that they are all
+    inside the 7-day public window. Window behaviour itself is covered in test_visibility.py."""
+    async def pinned(conn):
+        return T0 + timedelta(days=1)
+    monkeypatch.setattr(visibility, "db_now", pinned)
 
 
 async def add_session(db, *, minutes=0, status="complete", stype="Race", track="Synthetic Ring",
@@ -159,7 +168,7 @@ async def test_history_limit_cursor_bounds_and_pagination(db):
         assert (await get("/api/sessions/history?" + bad)).status_code == 422, bad
     with pytest.raises(ValueError):
         async with db.acquire() as conn:
-            await history.query_sessions(conn, limit=1000)
+            await history.query_sessions(conn, await visibility.current_window(conn), limit=1000)
     assert (await get("/api/sessions/history")).json()["limit"] == 50
     assert (await get("/api/sessions/recent-results")).json()["next_cursor"] is None
 

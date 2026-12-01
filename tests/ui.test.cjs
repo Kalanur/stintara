@@ -15,17 +15,19 @@ async function render(file, data, ok=true, status=200) {
   const recent = {innerHTML: '', textContent: ''};
   const selector = {innerHTML:'', value:'', addEventListener() {}};
   const fuel = {innerHTML:'',textContent:''};
-  let finish;
+  let finish, scheduled = 0;
   const done = new Promise(resolve => { finish = resolve; });
   vm.runInNewContext(script, {
     document: {querySelector: value => value === '#focus' ? selector : value === '#fuel' ? fuel : value === '#recent' ? recent : root},
     URL, location:{href:'http://localhost/sessions/session/live'}, history:{replaceState() {}},
     fetch: async url => ({ok, status, json: async () => typeof data === 'function' ? data(url) : data}),
-    setTimeout: finish,
+    setTimeout: () => { scheduled++; finish(); },
   });
-  await done;
+  // A page that stops polling (final 404) never schedules another refresh, so do not wait for one forever.
+  await Promise.race([done, new Promise(resolve => setTimeout(resolve, 100))]);
   await new Promise(resolve => setImmediate(resolve));
   root.recent = recent;
+  root.scheduled = scheduled;
   return root;
 }
 
@@ -106,7 +108,10 @@ test('spectator renders full synthetic field, unknown gaps, escaping and offline
   assert.equal(timing.intervalText(participants[0],true),'—');
   assert.match((await render('session.html', {...data,live:false})).innerHTML, /No live scoring/);
   assert.match((await render('session.html', {...data,participants:[]})).innerHTML, /No participants/);
-  assert.match((await render('session.html', null,false,404)).textContent, /Session not found/);
+  const gone = await render('session.html', null,false,404);
+  assert.match(gone.innerHTML, /Session not available/);
+  assert.match(gone.innerHTML, /href="\/history"/);
+  assert.equal(gone.scheduled, 0);   // a 404 is final: no further polling
   assert.match((await render('session.html', null,false,500)).textContent, /Retrying/);
 });
 

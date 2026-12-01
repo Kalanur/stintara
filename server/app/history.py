@@ -8,6 +8,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from .visibility import Window, visible_sql
+
 HISTORY_DEFAULT_LIMIT = 50
 HISTORY_MAX_LIMIT = 100
 RECENT_RESULTS_LIMIT = 5
@@ -15,9 +17,12 @@ FINISHED = 1  # LMU finish_status: 1 = finished (FIN)
 STATUSES = ("live", "complete")
 FILTER_OPTION_LIMIT = 500
 
+# Window parameters occupy $1..$3 of every query here (SEC-002); a cursor, filter or page can never widen them.
+# The previous-session reference is only joined when that session is itself public, so no id of an expired
+# session is disclosed through navigation.
 # Winner: position=1 must be unique within the session, so ``n`` is checked in Python.
 # Stintara driver: exactly one participant of the session has a driver_id (``n``).
-_SELECT = """
+_SELECT = f"""
 SELECT s.id, s.simulator_provider, s.session_type, s.track_name, s.status,
        s.started_at, s.ended_at,
        (SELECT count(*) FROM session_participants p WHERE p.session_id=s.id) AS participant_count,
@@ -27,7 +32,7 @@ SELECT s.id, s.simulator_provider, s.session_type, s.track_name, s.status,
        k.finish_status AS k_finish, k.n AS k_n,
        s.race_id, ps.id AS prev_id, ps.session_type AS prev_type
 FROM sessions s
-LEFT JOIN sessions ps ON ps.id=s.previous_session_id
+LEFT JOIN sessions ps ON ps.id=s.previous_session_id AND {visible_sql("ps", 1)}
 LEFT JOIN LATERAL (
     SELECT p.id, p.display_name, p.position, p.finish_status, count(*) OVER () AS n
     FROM session_participants p WHERE p.session_id=s.id AND p.position=1 LIMIT 1
@@ -85,15 +90,15 @@ def serialize(row) -> dict[str, Any]:
             "winner": winner, "stintara_driver": driver}
 
 
-async def query_sessions(conn, *, session_type=None, provider=None, track=None, status=None,
+async def query_sessions(conn, window: Window, *, session_type=None, provider=None, track=None, status=None,
                          limit=HISTORY_DEFAULT_LIMIT, cursor=None, recent=False) -> dict[str, Any]:
     """One parameterised query for Home (recent=True) and /history; keyset pagination, fetches limit+1 for has_more."""
     if status is not None and status not in STATUSES:
         raise ValueError("status must be one of: " + ", ".join(STATUSES))
     if not 1 <= limit <= HISTORY_MAX_LIMIT:
         raise ValueError("limit must be 1..%d" % HISTORY_MAX_LIMIT)
-    where: list[str] = []
-    args: list[Any] = []
+    args: list[Any] = window.args()
+    where: list[str] = [visible_sql("s", 1)]
     if recent:  # completed races with a real completion time; live ones never qualify
         status, session_type = "complete", "Race"
         where.append("s.ended_at IS NOT NULL")
@@ -107,7 +112,7 @@ async def query_sessions(conn, *, session_type=None, provider=None, track=None, 
         args.extend([at, sid])
         where.append(f"(s.started_at, s.id) < (${len(args) - 1}, ${len(args)})")
     args.append(limit + 1)
-    sql = (_SELECT + (" WHERE " + " AND ".join(where) if where else "")
+    sql = (_SELECT + " WHERE " + " AND ".join(where)
            + f" ORDER BY {RECENT_ORDER if recent else HISTORY_ORDER} LIMIT ${len(args)}")
     rows = await conn.fetch(sql, *args)
     items = [serialize(r) for r in rows[:limit]]
@@ -118,11 +123,13 @@ async def query_sessions(conn, *, session_type=None, provider=None, track=None, 
     return {"items": items, "limit": limit, "has_more": has_more, "next_cursor": next_cursor}
 
 
-async def filter_options(conn) -> dict[str, list[str]]:
+async def filter_options(conn, window: Window) -> dict[str, list[str]]:
+    """Only values of public sessions: an expired session's track must not be discoverable through the filters."""
     async def distinct(column, extra=""):
-        rows = await conn.fetch(f"SELECT DISTINCT {column} AS v FROM sessions {extra} ORDER BY 1 LIMIT $1",
-                                FILTER_OPTION_LIMIT)
+        rows = await conn.fetch(f"SELECT DISTINCT s.{column} AS v FROM sessions s "
+                                f"WHERE {visible_sql('s', 2)} {extra} ORDER BY 1 LIMIT $1",
+                                FILTER_OPTION_LIMIT, *window.args())
         return [r["v"] for r in rows]
     return {"providers": await distinct("simulator_provider"),
-            "tracks": await distinct("track_name", "WHERE track_name IS NOT NULL"),
+            "tracks": await distinct("track_name", "AND s.track_name IS NOT NULL"),
             "session_types": await distinct("session_type")}

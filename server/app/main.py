@@ -16,12 +16,12 @@ from uuid import UUID
 import asyncpg
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import ValidationError
 
-from . import agent_compat, history, session_meta, track_repo
+from . import agent_compat, history, session_meta, track_repo, visibility
 from .build import APP_VERSION, build_info, inject_build_label
-from .chain import CHAIN_COLUMNS, CHAIN_JOINS, pop_chain
+from .chain import CHAIN_COLUMNS, chain_joins, pop_chain
 from .domain import sample_due
 from .driver_live import focus_block
 from .fuel import fuel_report
@@ -294,6 +294,45 @@ async def cleanup_sessions():
         await asyncio.sleep(5)
 
 
+@app.middleware("http")
+async def no_store(request, call_next):
+    """One cache rule for every HTTP response (SEC-002): public data is never cacheable by browsers or proxies, so
+    a session that leaves the public window disappears at once. Websocket ingest is not affected."""
+    response = await call_next(request)
+    for name, value in visibility.cache_headers().items():
+        response.headers.setdefault(name, value)
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request, exc):
+    """Starlette's outermost ServerErrorMiddleware builds the 500 for an exception that escaped every middleware, so
+    the no_store middleware above never sees that response. Handling it here (this handler is run by that
+    middleware) keeps the cache rule on error responses; the body is fixed, never derived from the exception."""
+    return PlainTextResponse("Internal Server Error", status_code=500, headers=visibility.cache_headers())
+
+
+async def public_window(conn) -> visibility.Window:
+    return await visibility.current_window(conn, SESSION_TIMEOUT_SECONDS)
+
+
+def public_driver(row) -> dict[str, Any]:
+    """Allowlist: the internal driver id is never part of a public response."""
+    return {"slug": row["slug"], "display_name": row["display_name"]}
+
+
+STRATEGY_INTERNAL_COLUMNS = ("id", "session_participant_id")
+
+
+def public_strategy(row) -> dict[str, Any] | None:
+    """The latest sample of the own participant (fuel, tyres, temperatures: public race information in the test
+    phase) without row identifiers."""
+    return {k: v for k, v in dict(row).items() if k not in STRATEGY_INTERNAL_COLUMNS} if row else None
+
+
+SESSION_NOT_FOUND = "session not found"   # blocked and non-existent sessions are indistinguishable
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     assert pool
@@ -401,22 +440,23 @@ async def api_sessions_history(
         except ValueError:
             raise HTTPException(422, "invalid cursor") from None
     async with pool.acquire() as conn:
-        return await history.query_sessions(conn, session_type=session_type, provider=provider,
-                                            track=track, status=status, limit=limit, cursor=cursor)
+        return await history.query_sessions(conn, await public_window(conn), session_type=session_type,
+                                            provider=provider, track=track, status=status, limit=limit, cursor=cursor)
 
 
 @app.get("/api/sessions/history/filters")
 async def api_sessions_history_filters() -> dict[str, list[str]]:
     assert pool
     async with pool.acquire() as conn:
-        return await history.filter_options(conn)
+        return await history.filter_options(conn, await public_window(conn))
 
 
 @app.get("/api/sessions/recent-results")
 async def api_recent_results() -> dict[str, Any]:
     assert pool
     async with pool.acquire() as conn:
-        return await history.query_sessions(conn, limit=history.RECENT_RESULTS_LIMIT, recent=True)
+        return await history.query_sessions(conn, await public_window(conn), limit=history.RECENT_RESULTS_LIMIT,
+                                            recent=True)
 
 
 def stored_field_status(row):
@@ -473,15 +513,17 @@ def spectator_participants(rows, session_id, live, states, now, session_type=Non
 async def api_session_live(session_id: UUID) -> dict[str, Any]:
     assert pool
     async with pool.acquire() as conn:
+        window = await public_window(conn)
         session = await conn.fetchrow(f"""SELECT s.id, s.track_name, s.session_type,
             s.simulator_provider, s.started_at, s.last_seen_at, s.status,
             s.session_laps, s.session_laps_confirmed, s.session_end_et_seconds, s.session_duration_seconds, s.weather, s.track_length_m, ({SESSION_LIVE_SQL}) AS live,
             {CHAIN_COLUMNS}
-            FROM sessions s {CHAIN_JOINS} WHERE s.id=$1""", session_id)
+            FROM sessions s {chain_joins(2)} WHERE s.id=$1 AND {visibility.visible_sql("s", 2)}""",
+                                      session_id, *window.args())
         if not session:
-            raise HTTPException(404, "session not found")
+            raise HTTPException(404, SESSION_NOT_FOUND)
         participants = await conn.fetch("""
-            SELECT p.id, p.driver_id, d.slug AS driver_slug, p.local_vehicle_id,
+            SELECT p.id, d.slug AS driver_slug, p.local_vehicle_id,
                    p.display_name, p.team_name, p.car_name, p.car_class,
                    CASE WHEN p.provider='lmu' THEN NULL ELSE p.car_number END AS car_number,
                    p.position, p.total_laps, p.last_lap_time, p.best_lap_time, p.in_pits,
@@ -549,8 +591,10 @@ async def api_session_vehicles(session_id: UUID) -> JSONResponse:
 async def api_participant_fuel(session_id: UUID, participant_id: UUID) -> dict[str, Any]:
     assert pool
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        exists = await conn.fetchval("""SELECT p.id FROM session_participants p
-            JOIN sessions s ON s.id=p.session_id WHERE p.id=$1 AND s.id=$2""", participant_id, session_id)
+        window = await public_window(conn)
+        exists = await conn.fetchval(f"""SELECT p.id FROM session_participants p
+            JOIN sessions s ON s.id=p.session_id WHERE p.id=$1 AND s.id=$2 AND {visibility.visible_sql("s", 3)}""",
+                                     participant_id, session_id, *window.args())
         if not exists:
             raise HTTPException(404, "session participant not found")
         checkpoints = await conn.fetch("""SELECT lap_number,fuel_remaining_l,pitstops,in_pits
@@ -570,10 +614,12 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
     assert pool
     # The GET is entirely read-only, including local Engineer overrides.
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        window = await public_window(conn)
         context = await conn.fetchrow(f"""SELECT p.total_laps,p.finish_status,p.local_vehicle_id,
             s.session_type,s.session_laps,s.session_laps_confirmed,s.session_end_et_seconds,s.session_duration_seconds,s.simulator_provider,({SESSION_LIVE_SQL}) AS live
             FROM sessions s JOIN session_participants p ON p.session_id=s.id
-            WHERE s.id=$1 AND p.id=$2""", session_id, participant_id)
+            WHERE s.id=$1 AND p.id=$2 AND {visibility.visible_sql("s", 3)}""",
+                                    session_id, participant_id, *window.args())
         if not context:
             raise HTTPException(404, "session participant not found")
         laps = await conn.fetch("""SELECT lap_number,lap_time,fuel_remaining_l,pitstops,in_pits,energy_remaining_fraction
@@ -685,7 +731,8 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
             raise HTTPException(404, "driver not found")
         session = await conn.fetchrow(
             """
-            SELECT s.* FROM sessions s
+            SELECT s.id, s.track_name, s.session_type, s.simulator_provider, s.started_at, s.status, s.weather
+            FROM sessions s
             JOIN session_participants sp ON sp.session_id=s.id
             WHERE sp.driver_id=$1 AND s.status='live' AND EXISTS (SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
              WHERE o.session_id=s.id AND a.driver_id=sp.driver_id AND o.ended_at IS NULL
@@ -694,7 +741,7 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
             """, driver["id"]
         )
         if not session:
-            return {"driver": dict(driver), "live": False}
+            return {"driver": public_driver(driver), "live": False}
         participants = await conn.fetch(
             """
             SELECT id AS participant_id,local_vehicle_id,display_name,team_name,car_name,car_class,
@@ -748,12 +795,12 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
                    and measured[p["local_vehicle_id"]]["ahead_id"] in by_vehicle else p
                    for p in participants]      # evidence for the focus timing only; the response rows stay as before
     return {
-        "driver": dict(driver),
+        "driver": public_driver(driver),
         "live": True,
         "focus": focus_block(driver["slug"], dict(session), timing_rows, history, list(runtime.values()), now),
         "session": {**dict(session), "weather": normalize_weather(session["weather"], session["simulator_provider"])},
         "participants": participants,
-        "strategy": dict(strategy) if strategy else None,
+        "strategy": public_strategy(strategy),
     }
 
 

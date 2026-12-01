@@ -1234,10 +1234,23 @@ async function pollVehicles(run) {
 if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopVehicleLoop(); else if (latestData) ensureVehicleLoop(latestData);
 });
+let sessionGone = false;
+// 404 is final: the session does not exist or is no longer public (completed more than 7 days ago). Stop every poll
+// loop and offer working navigation instead of a dead page.
+function showUnavailable() {
+  sessionGone = true;
+  ++fuelRequest;
+  stopVehicleLoop();
+  document.querySelector('#root').innerHTML = '<div class="panel" role="status"><h1>Session not available</h1>' +
+    '<p>This session does not exist or is no longer publicly available. Completed sessions stay public for 7 days.</p>' +
+    '<p><a href="/history">Session history</a> · <a href="/">Stintara home</a></p></div>';
+  document.querySelector('#fuel').textContent = '';
+}
 async function refresh() {
   try {
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/live`, {cache:'no-store'});
-    if (!response.ok) throw new Error(response.status === 404 ? 'Session not found.' : 'Session data unavailable. Retrying…');
+    if (response.status === 404) { showUnavailable(); return; }
+    if (!response.ok) throw new Error('Session data unavailable. Retrying…');
     const d = await response.json();
     if (!initialized) {
       const params = new URL(location.href).searchParams;
@@ -1259,7 +1272,7 @@ async function refresh() {
     ++fuelRequest;
     document.querySelector('#fuel').textContent = 'Fuel data unavailable while session data cannot be refreshed.';
   }
-  finally { setTimeout(refresh, 500); }
+  finally { if (!sessionGone) setTimeout(refresh, 500); }
 }
 setupPrerace();
 refresh();

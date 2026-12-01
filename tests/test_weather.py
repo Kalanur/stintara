@@ -127,7 +127,7 @@ async def test_api_weather_latest_snapshot_shared_and_stale_read_only(db):
         stale = (await client.get(f"/api/sessions/{sid}/live")).json()
         assert not stale["live"] and stale["session"]["weather"] == expected
         async with db.acquire() as conn:
-            await conn.execute("UPDATE sessions SET status='complete' WHERE id=$1", sid)
+            await conn.execute("UPDATE sessions SET status='complete',ended_at=now() WHERE id=$1", sid)
         ended = (await client.get(f"/api/sessions/{sid}/live")).json()
         assert not ended["live"] and ended["session"]["weather"] == expected
     async with db.acquire() as conn:
