@@ -16,7 +16,7 @@ from uuid import UUID
 import asyncpg
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import ValidationError
 
 from . import agent_compat, history, session_meta, track_repo, visibility
@@ -302,6 +302,14 @@ async def no_store(request, call_next):
     for name, value in visibility.cache_headers().items():
         response.headers.setdefault(name, value)
     return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request, exc):
+    """Starlette's outermost ServerErrorMiddleware builds the 500 for an exception that escaped every middleware, so
+    the no_store middleware above never sees that response. Handling it here (this handler is run by that
+    middleware) keeps the cache rule on error responses; the body is fixed, never derived from the exception."""
+    return PlainTextResponse("Internal Server Error", status_code=500, headers=visibility.cache_headers())
 
 
 async def public_window(conn) -> visibility.Window:

@@ -344,3 +344,34 @@ def test_session_page_has_a_fallback_for_unavailable_sessions():
     page = (main.STATIC_DIR / "session.html").read_text(encoding="utf-8")
     assert "response.status === 404" in page and "Session not available" in page
     assert 'href="/history"' in page and "if (!sessionGone) setTimeout(refresh" in page
+
+
+# --- unhandled errors keep the cache rule ------------------------------------------------------------------------
+
+class ExplodingPool:
+    """Every database access fails with a message that must never reach the client."""
+    def acquire(self):
+        raise RuntimeError("synthetic-db-failure with-sensitive-detail")
+
+
+async def test_unhandled_exception_responses_are_no_store_and_do_not_leak(monkeypatch):
+    monkeypatch.setattr(main, "pool", ExplodingPool())
+    transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+        for path in ("/health", "/api/sessions/history", "/api/sessions/recent-results",
+                     f"/api/sessions/{uuid7()}/live"):
+            response = await client.get(path)
+            assert response.status_code == 500, path
+            assert response.headers.get("cache-control") == "no-store", path
+            assert response.text == "Internal Server Error", path
+            assert "sensitive-detail" not in response.text and "synthetic-db-failure" not in response.text, path
+        for path, status in (("/api/sessions/not-a-uuid/live", 422), ("/api/sessions/history?limit=0", 422),
+                             ("/no-such-route", 404)):
+            response = await client.get(path)
+            assert response.status_code == status and response.headers.get("cache-control") == "no-store", path
+
+
+async def test_http_exception_handling_is_unchanged_by_the_catch_all_handler(db):
+    response = await get(f"/api/sessions/{uuid7()}/live")
+    assert response.status_code == 404 and response.json() == {"detail": "session not found"}
+    assert response.headers["cache-control"] == "no-store"
