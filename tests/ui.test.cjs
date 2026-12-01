@@ -2501,7 +2501,7 @@ test('capability, finish and stop states carry one plain sentence; unknown statu
   d.status = 'capability_unknown'; assert.match(h.strategyWidget(d), /not reported yet whether this car uses Virtual Energy\. No stop is planned until it does/);
   d.status = 'finish_unknown'; assert.match(h.strategyWidget(d), /confirmed lap limit, or the session end time plus at least 3 clean laps/);
   d.status = 'stop_required'; d.plan_source = 'auto'; assert.match(h.strategyWidget(d), /stop no later than the latest resource-safe stop lap/);
-  d.status = 'no_stop_required'; assert.match(h.strategyWidget(d), /range covers the finish including the reserve/);
+  d.status = 'no_stop_required'; assert.match(h.strategyWidget(d), /estimated pace the modeled finish and reserve are covered/);
   d.status = 'something_new'; const other = h.strategyWidget(d);
   assert.match(other, /Resource strategy unavailable/); assert.doesNotMatch(other, /strategy-why/);
 });
