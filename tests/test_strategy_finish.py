@@ -196,3 +196,19 @@ def test_prerace_keeps_its_extra_lap_and_reserve_for_the_start_load():
                              ve_capable=False))
     assert plan['distance']['laps_min'] == 41 and plan['distance']['laps_planning'] == 43   # +1 flag lap, 2 % margin
     assert plan['fuel']['required_l'] == pytest.approx((43 + 1.0) * 2.6)                      # and the reserve lap
+
+
+def test_lap_phase_applies_to_the_stop_calculation_too():
+    # Review finding: 10 laps done, 80 % of lap 11 driven, 1.3 laps of range. A stop at the end of lap 11 is only
+    # 0.2 laps away and keeps the 1-lap reserve: it is a normal stop, not an unsafe "box this lap".
+    f = exact(40)
+    p = plan_resources(res(1.3), 10, f, phase=.8)
+    assert p['status'] == 'stop_required' and p['planned_stop_lap'] == 11 and p['planned_stop_safe'] is True
+    assert p['latest_safe_stop_lap'] == 11
+    arrival = {r['resource_kind']: r['amount'] for r in p['at_pit']}
+    assert arrival['fuel'] == pytest.approx((1.3 - .2) * CONSUMPTION)
+    # Without the phase the same numbers stay conservative: the whole running lap counts.
+    q = plan_resources(res(1.3), 10, f)
+    assert q['status'] == 'box_this_lap' and q['planned_stop_safe'] is False
+    # A genuinely short range is still refused with the phase known.
+    assert plan_resources(res(.9), 10, f, phase=.8)['status'] in ('stop_required', 'box_this_lap')

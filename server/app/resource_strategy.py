@@ -156,7 +156,9 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
         result["status"] = "finish_unknown"
         return result
     reserve = result["reserve_laps"]
-    safe = completed + max(0, math.floor(distance - reserve))
+    known = finite_number(phase) and 0 <= phase < 1
+    driven = phase if known else 0.0     # share of the current lap already behind the car (unknown: none, conservative)
+    safe = completed + max(0, math.floor(distance - reserve + driven))
     result["latest_safe_stop_lap"] = min(end, safe)
     if manual_stop is not None and (type(manual_stop) is not int or not completed < manual_stop < end):
         result["status"] = "invalid_plan"
@@ -167,9 +169,8 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
     # true distance. A known phase removes that error, so the verdict does not wobble from lap to lap.
     earliest = finish.get("finish_lap_min")
     earliest = end if type(earliest) is not int or earliest > end else earliest
-    known = finite_number(phase) and 0 <= phase < 1
-    needed = max(0.0, end - completed - (phase if known else 0.0))
-    needed_best = max(0.0, earliest - completed - (phase if known else 0.0))
+    needed = max(0.0, end - completed - driven)
+    needed_best = max(0.0, earliest - completed - driven)
     if manual_stop is None:
         # Only a resource that cannot reach even the earliest possible finish is a shortage that demands a stop.
         # Missing the safety reserve, or only the conservative finish bound, is reported without an instruction.
@@ -195,7 +196,7 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
         return result
     result["planned_stop_lap"] = planned
     for r in resources:
-        until = planned - completed
+        until = planned - completed - driven     # laps still to drive until the end of the planned stop lap
         at_pit = r["current"] - until * r["consumption_per_lap"]
         required = (end - planned + 1) * r["consumption_per_lap"]
         if not math.isfinite(at_pit) or not math.isfinite(required):
