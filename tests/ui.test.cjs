@@ -1033,9 +1033,9 @@ test('STR-001: reserve-only and uncertain finishes are advisory, a genuine short
   d.status = 'finish_reachable_low_reserve'; d.finish_certain = true; d.planned_stop_lap = null;
   d.reserve_shortfall = [{resource_kind: 'fuel', laps: .4}]; d.possible_shortfall = [];
   let html = h.strategyWidget(d);
-  assert.match(html, /No stop required · reserve below target/); assert.match(html, /strategy-attention/);
-  assert.match(html, /Projected finish ≈ L41–L43/); assert.doesNotMatch(html, /strategy-danger|BOX THIS LAP|Resource stop required/);
-  assert.match(html, /safety reserve is not fully covered\. No stop is required/);
+  assert.match(html, /No immediate stop · reserve below target/); assert.match(html, /strategy-attention/);
+  assert.match(html, /Projected finish ≈ L41–L43/); assert.match(html, /pace-based estimate; bounds not guaranteed/); assert.doesNotMatch(html, /strategy-danger|BOX THIS LAP|Resource stop required/);
+  assert.match(html, /safety reserve is not fully covered\. No immediate stop is recommended/);
   assert.match(html, /Fuel reserve short by 0\.4 laps · finish still reachable/);
   d.finish_certain = false; d.possible_shortfall = [{resource_kind: 'energy', laps: .3}];
   html = h.strategyWidget(d);

@@ -601,7 +601,7 @@ function strategyWidget(d, ctx = {}) {
   const ve=lmu && energy?.energy_kind==='VIRTUAL_ENERGY';
   const label=kind=>kind==='fuel'?'Fuel':ve?'VE':'Energy';
   const amount=(kind,value)=>fuelNumber(kind==='energy'&&ve&&Number.isFinite(value)?value*100:value,kind==='fuel'?' L':ve?'%':'',1);
-  const statuses={no_stop_required:'No resource stop required',finish_reachable_low_reserve:'No stop required · reserve below target',stop_required:'Resource stop required',unsafe_plan:'UNSAFE PLAN',
+  const statuses={no_stop_required:'No resource stop required',finish_reachable_low_reserve:'No immediate stop · reserve below target',stop_required:'Resource stop required',unsafe_plan:'UNSAFE PLAN',
     box_this_lap:'BOX THIS LAP',finish_shortfall:'Finish resource shortfall',capability_unknown:'Energy capability unknown',
     collecting_or_stale:'Collecting samples / stale resource data',inactive:'No active pit recommendation',
     finish_unknown:'Finish distance unavailable',invalid_plan:'Plan must be later than completed laps and before finish'};
@@ -640,16 +640,17 @@ function strategyWidget(d, ctx = {}) {
     finish_unknown:()=>'The finish lap is unknown: it needs a confirmed lap limit, or the session end time plus at least 3 clean laps for the pace.',
     stop_required:()=>d.plan_source==='manual'?'A stop is planned (see Plan). The latest resource-safe stop is the last lap that keeps the reserve.'
       :'The range ends before the finish: stop no later than the latest resource-safe stop lap.',
-    no_stop_required:()=>'The range covers the finish including the reserve.',
+    no_stop_required:()=>'At the estimated pace the modeled finish and reserve are covered; changing pace or flag timing can change this.',
     finish_reachable_low_reserve:()=>d.finish_certain===false
-      ?`The range reaches the earliest possible finish but not the latest possible one (${lap(latest)}). Whether a stop is needed depends on the lap the flag falls; no stop is required now.`
-      :'The range reaches the finish, but the safety reserve is not fully covered. No stop is required; save resources if you can.'};
+      ?`The range reaches the earliest possible finish but not the latest possible one (${lap(latest)}). Whether a stop is needed depends on the lap the flag falls; no stop is required now. This lap range is estimated, not guaranteed.`
+      :'The range reaches the finish, but the safety reserve is not fully covered. No immediate stop is recommended at the current pace; monitor resources and flag timing.'};
   const why=hints[d.status]?`<p class="strategy-why muted">${hints[d.status]()}</p>`:'';
   const energyName=ve?'Virtual Energy':'Energy', hasEnergy=Boolean(energy);
   const help=`<details id="strategy-help"><summary id="strategy-help-toggle">How to read this panel</summary><ul class="strategy-legend muted">
     <li><strong>Now</strong>: current level of the focused car from live telemetry (Fuel in litres${hasEnergy?`, ${energyName} in %`:''}).</li>
     <li><strong>per lap</strong>: consumption, the median of the last 5 valid laps (consecutive, no pit stop between, level really dropped); at least 3 are needed, until then it is unknown.</li>
     <li><strong>range</strong>: laps the current level lasts at that consumption.${hasEnergy?` <strong>LIMIT</strong> marks the resource that runs out first; Fuel and ${label('energy')} are separate resources.`:''}</li>
+    <li><strong>Projected finish</strong>: an estimated lap range based on recent pace and unknown leader flag timing, not guaranteed limits. A "certain" finish is certain only within that model.</li>
     <li><strong>Latest resource-safe stop</strong>: last lap on which a stop still keeps the reserve. <strong>Plan</strong>: your own stop lap (Apply) or automatic.</li>
     ${lmu&&settings?.provider==='lmu'?'<li><strong>LMU PIT SETTINGS</strong>: what to set in the LMU pit menu for the planned stop. <strong>Expected added</strong>: how much that stop adds, information only; Stintara changes nothing in the game.</li>':''}
     <li><strong>Collecting</strong>: not enough valid laps yet. <strong>Stale</strong>: telemetry older than 15 s. <strong>UNKNOWN</strong>: no valid value reported.</li>
@@ -665,7 +666,7 @@ function strategyWidget(d, ctx = {}) {
       return `<article><h3>${name} ${d.limiting_resource===r.resource_kind?'<span class="strategy-attention">LIMIT</span>':''}</h3>
     <strong class="${unknown||state==='stale'?'muted':''}">${current}</strong> <small class="muted">now</small> · ${rate}
     <p>${r.available?`range ${fuelNumber(r.range_laps,' laps',1)}`:'range —'} · ${note}</p></article>`;}).join('')}</div>
-    <div class="resource-plan"><p>${finish.kind==='timed_estimate'?'Projected finish ≈':'Finish'} ${finishText}${finish.kind==='timed_estimate'&&d.lap_phase_known===false?' <small class="muted">(lap position unknown)</small>':''}</p>
+    <div class="resource-plan"><p>${finish.kind==='timed_estimate'?'Projected finish ≈':'Finish'} ${finishText}${finish.kind==='timed_estimate'?'<small class="muted"> (pace-based estimate; bounds not guaranteed)</small>':''}${finish.kind==='timed_estimate'&&d.lap_phase_known===false?' <small class="muted">(lap position unknown)</small>':''}</p>
     <p>Latest resource-safe stop ${lap(d.latest_safe_stop_lap)}</p>
     <p>Plan: ${esc(d.plan_source)} ${lap(d.planned_stop_lap)}</p><p>Reserve ${fuelNumber(d.reserve_laps,' lap',1)}${d.balanced?' · BALANCED':''}</p></div>
     ${(d.at_pit||[]).length?`<p>At pit: ${d.at_pit.map(r=>`${label(r.resource_kind)} ≈ ${amount(r.resource_kind,r.amount)}`).join(' · ')}</p>`:''}

@@ -44,10 +44,14 @@ race (see #97); no live Strategy screenshots exist.
 the leader takes it at its first crossing after the clock expired. Neither the car's position in time within its lap
 nor the leader's flag time is observed, so `finish_projection` returns, for a timed race:
 
-- `finish_lap_min = completed + max(1, ceil(remaining / pace))`: the earliest possible finish, a true lower bound
-  whatever the car's position in its lap;
+**These are pace-based estimates, not guaranteed bounds on the actual finish.** They assume the recent median lap
+pace remains representative; traffic, incidents, pace changes and unknown leader flag timing can shift the real
+finish outside this range. The API names `finish_lap_min`, `finish_lap_max` and `finish_certain` describe only the
+modeled scenarios; `finish_certain` is **not** a guarantee that the car will finish without stopping.
+
+- `finish_lap_min = completed + max(1, ceil(remaining / pace))`: the earliest estimated finish at the current median pace, not a strict lower bound if pace changes;
 - `finish_lap = finish_lap_min + 1`: the established conservative planning bound (the previous single value);
-- `finish_lap_max = finish_lap_min + 2` (`+ 1` once the clock expired): the strict worst case. Only `finish_certain`
+- `finish_lap_max = finish_lap_min + 2` (`+ 1` once the clock expired): the conservative upper scenario within this pace model. Only `finish_certain`
   relies on it. An expired clock alone never collapses the range, because a car may still cross before the leader.
 
 A lap-limited race is exact (all three equal). The earlier projection reported only `finish_lap`.
@@ -69,7 +73,8 @@ on a circuit with varying speed. Unknown position counts as 0 (the car just cros
 
 Fuel and VE are judged independently (`d` is the minimum of both). A manual `planned_stop_lap` keeps its
 previous behaviour. The reserve is unchanged and not configurable (a configurable reserve is a possible follow-up;
-it must never hide a real shortfall). A green `no_stop_required` implies that even the strict worst case is reachable. The page shows the range as `finish_lap_min`–`finish_lap_max` and names the latest possible lap in its warnings.
+it must never hide a real shortfall). A green `no_stop_required` covers the modeled conservative finish bound plus reserve at the current estimated
+pace. It does not guarantee that the real race will end within the predicted lap range. The page shows the range as `finish_lap_min`–`finish_lap_max` and names the latest possible lap in its warnings.
 
 **Known limit.** Because the position in time is unknown, the earliest finish dips by one lap late in a lap and
 status can alternate between the advisory and the stop statuses when the range is within about one lap of the
