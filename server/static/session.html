@@ -664,7 +664,7 @@ function strategyWidget(d, ctx = {}) {
       return `<article><h3>${name} ${d.limiting_resource===r.resource_kind?'<span class="strategy-attention">LIMIT</span>':''}</h3>
     <strong class="${unknown||state==='stale'?'muted':''}">${current}</strong> <small class="muted">now</small> · ${rate}
     <p>${r.available?`range ${fuelNumber(r.range_laps,' laps',1)}`:'range —'} · ${note}</p></article>`;}).join('')}</div>
-    <div class="resource-plan"><p>${finish.kind==='timed_estimate'?'Projected finish ≈':'Finish'} ${finishText}${finish.kind==='timed_estimate'&&finish.lap_phase_known===false?' <small class="muted">(lap position unknown)</small>':''}</p>
+    <div class="resource-plan"><p>${finish.kind==='timed_estimate'?'Projected finish ≈':'Finish'} ${finishText}${finish.kind==='timed_estimate'&&d.lap_phase_known===false?' <small class="muted">(lap position unknown)</small>':''}</p>
     <p>Latest resource-safe stop ${lap(d.latest_safe_stop_lap)}</p>
     <p>Plan: ${esc(d.plan_source)} ${lap(d.planned_stop_lap)}</p><p>Reserve ${fuelNumber(d.reserve_laps,' lap',1)}${d.balanced?' · BALANCED':''}</p></div>
     ${(d.at_pit||[]).length?`<p>At pit: ${d.at_pit.map(r=>`${label(r.resource_kind)} ≈ ${amount(r.resource_kind,r.amount)}`).join(' · ')}</p>`:''}

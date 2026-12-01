@@ -639,7 +639,7 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
     # Share of the current lap already driven; only from a fresh observation of this car, never while it is in the pits.
     phase = (lap_fraction(vehicle.get("lap_dist"), context["track_length_m"])
              if vehicle and vehicle.get("in_pits") is not True else None)
-    finish = finish_projection(completed, timing, pace_times, context["session_type"] == "Race", phase)
+    finish = finish_projection(completed, timing, pace_times, context["session_type"] == "Race")
     provider = context["simulator_provider"]
     resources, known = lmu_resources(fuel, sample, laps) if provider == "lmu" else ([], False)
     manual = planned_stop_lap if type(planned_stop_lap) is int else None

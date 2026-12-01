@@ -79,22 +79,24 @@ def lap_fraction(lap_dist, track_length):
     return share if 0 <= share < 1 else None
 
 
-def finish_projection(completed, timing, lap_times, race=True, phase=None):
+def finish_projection(completed, timing, lap_times, race=True):
     """Finish lap of one car as a range (STR-001).
 
-    ``finish_lap`` is the conservative planning bound and stays the upper end of the range; ``finish_lap_min`` is the
-    earliest possible finish. In a timed race the car finishes at its first line crossing after the LEADER took the
-    flag, and the leader takes it at its first crossing after the clock expired. A lapped car therefore often
-    finishes at the first crossing after the clock (the lower bound), but a crossing between the clock and the
-    leader's flag costs one more lap (the upper bound). Which one applies is unknowable here, so both are reported
-    and ``uncertain`` says so; nothing is silently rounded up.
+    A car finishes at its first line crossing after the *leader* took the flag, and the leader takes it at its first
+    crossing after the clock expired. Neither the car's position in time within its lap nor the leader's flag time is
+    observed, so for a timed race three laps are reported:
 
-    ``phase`` is the share of the current lap already driven (see ``lap_fraction``). With it the crossing count is
-    exact between two crossings (``ceil(remaining/pace + phase)``) and does not jump inside a lap; without it only the
-    pace-based bounds ``ceil(remaining/pace)`` (earliest) and that + 1 (the established conservative bound) exist.
+    * ``finish_lap_min``: ``completed + max(1, ceil(remaining / pace))``, the earliest possible finish. It is a true
+      lower bound whatever the car's position in the lap, so a resource that cannot reach it is genuinely short.
+    * ``finish_lap``: ``finish_lap_min + 1``, the established conservative planning bound (unchanged contract).
+    * ``finish_lap_max``: the strict worst case, one more crossing when the car's position in the lap is also
+      against it (``finish_lap_min + 2``; after the clock expired ``+ 1``). Only ``finish_certain`` relies on it.
+
+    The share of the lap driven (distance) is deliberately not used here: distance is not elapsed time on a circuit
+    with varying speed, and shifting the crossing count with it could move the earliest finish by a whole lap.
     A lap-limited race is exact."""
-    result = dict(kind="unavailable", finish_lap=None, finish_lap_min=None, uncertain=False, pace_seconds=None,
-                  lap_phase_known=False)
+    result = dict(kind="unavailable", finish_lap=None, finish_lap_min=None, finish_lap_max=None, uncertain=False,
+                  pace_seconds=None)
     if not race or type(completed) is not int or completed < 0:
         return result
     remaining_seconds = nonnegative(timing.get("remaining_seconds"))
@@ -110,18 +112,13 @@ def finish_projection(completed, timing, lap_times, race=True, phase=None):
         remaining = remaining_seconds / typical
         if not math.isfinite(remaining):
             return result
-        known = finite_number(phase) and 0 <= phase < 1
-        # The tolerance only absorbs float noise at an exact crossing; it never moves a real boundary.
-        crossings = math.ceil(remaining + (phase if known else 0) - 1e-9) if remaining > 0 else 0
-        lower = completed + max(1, crossings)
-        # One more crossing is possible even after the clock expired: a car may cross before the leader takes the
-        # flag. Nothing here observes the leader's flag, so clock expiry alone never collapses the range.
-        upper = lower + 1
-        return dict(kind="timed_estimate", finish_lap=upper, finish_lap_min=lower, uncertain=lower != upper,
-                    pace_seconds=typical, lap_phase_known=bool(known))
+        lower = completed + max(1, math.ceil(remaining))
+        # The flag may fall after a crossing of this car; clock expiry alone never proves the leader has finished.
+        return dict(kind="timed_estimate", finish_lap=lower + 1, finish_lap_min=lower,
+                    finish_lap_max=lower + (2 if remaining > 0 else 1), uncertain=True, pace_seconds=typical)
     laps = timing.get("configured_laps")
     if type(laps) is int and laps > 0:
-        result.update(kind="exact", finish_lap=laps, finish_lap_min=laps, lap_phase_known=bool(finite_number(phase)))
+        result.update(kind="exact", finish_lap=laps, finish_lap_min=laps, finish_lap_max=laps)
     return result
 
 
@@ -132,7 +129,7 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
                   reserve_laps=1.0, resources=resources, limiting_resource=None, effective_range_laps=None,
                   latest_safe_stop_lap=None, planned_stop_lap=None, planned_stop_safe=None,
                   shortfall=[], reserve_shortfall=[], possible_shortfall=[], finish_certain=None, at_pit=[],
-                  next_stint_requirements=[], additional_stop_required=False,
+                  next_stint_requirements=[], additional_stop_required=False, lap_phase_known=False,
                   plan_source="manual" if manual_stop is not None else "auto")
     if not active:
         result["status"] = "inactive"
@@ -157,6 +154,7 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
         return result
     reserve = result["reserve_laps"]
     known = finite_number(phase) and 0 <= phase < 1
+    result["lap_phase_known"] = bool(known)
     driven = phase if known else 0.0     # share of the current lap already behind the car (unknown: none, conservative)
     safe = completed + max(0, math.floor(distance - reserve + driven))
     result["latest_safe_stop_lap"] = min(end, safe)
@@ -169,7 +167,10 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
     # true distance. A known phase removes that error, so the verdict does not wobble from lap to lap.
     earliest = finish.get("finish_lap_min")
     earliest = end if type(earliest) is not int or earliest > end else earliest
+    worst = finish.get("finish_lap_max")
+    worst = end if type(worst) is not int or worst < end else worst
     needed = max(0.0, end - completed - driven)
+    needed_worst = max(0.0, worst - completed - driven)
     needed_best = max(0.0, earliest - completed - driven)
     if manual_stop is None:
         # Only a resource that cannot reach even the earliest possible finish is a shortage that demands a stop.
@@ -179,11 +180,11 @@ def plan_resources(resources, completed, finish, *, manual_stop=None, active=Tru
             return result
         if distance >= needed_best:
             result.update(
-                status="finish_reachable_low_reserve", finish_certain=distance >= needed,
+                status="finish_reachable_low_reserve", finish_certain=distance >= needed_worst,
                 reserve_shortfall=[dict(resource_kind=r["resource_kind"], laps=needed + reserve - r["range_laps"])
                                    for r in resources if r["range_laps"] < needed + reserve],
-                possible_shortfall=[dict(resource_kind=r["resource_kind"], laps=needed - r["range_laps"])
-                                    for r in resources if r["range_laps"] < needed])
+                possible_shortfall=[dict(resource_kind=r["resource_kind"], laps=needed_worst - r["range_laps"])
+                                    for r in resources if r["range_laps"] < needed_worst])
             return result
     # An immediate boundary means pit at the end of the current running lap.
     planned = manual_stop if manual_stop is not None else max(completed + 1, min(safe, end))
