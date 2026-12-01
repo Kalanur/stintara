@@ -39,7 +39,7 @@ from .lmu_resources import energy_diagnostics, lmu_resources, pit_settings
 from .migrations import migrate_sample_ids
 from .prerace import plan_prerace, prerace_evidence
 from .protocol import PAYLOADS, Hello, Lap, Vehicle, Wheel
-from .resource_strategy import finish_projection, fraction, plan_resources
+from .resource_strategy import finish_projection, fraction, lap_fraction, plan_resources
 from .secrets import read_secret
 from .timing import field_status, newest_scoring, newest_state, project_timing, session_timing
 from .trackmap import (
@@ -616,7 +616,7 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         window = await public_window(conn)
         context = await conn.fetchrow(f"""SELECT p.total_laps,p.finish_status,p.local_vehicle_id,
-            s.session_type,s.session_laps,s.session_laps_confirmed,s.session_end_et_seconds,s.session_duration_seconds,s.simulator_provider,({SESSION_LIVE_SQL}) AS live
+            s.session_type,s.session_laps,s.session_laps_confirmed,s.session_end_et_seconds,s.session_duration_seconds,s.simulator_provider,s.track_length_m,({SESSION_LIVE_SQL}) AS live
             FROM sessions s JOIN session_participants p ON p.session_id=s.id
             WHERE s.id=$1 AND p.id=$2 AND {visibility.visible_sql("s", 3)}""",
                                     session_id, participant_id, *window.args())
@@ -636,13 +636,16 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
     completed = vehicle["total_laps"] if vehicle else context["total_laps"]
     timing = session_timing(context, scoring)
     pace_times = [r["lap_time"] for r in laps if r["in_pits"] is not True]
+    # Share of the current lap already driven; only from a fresh observation of this car, never while it is in the pits.
+    phase = (lap_fraction(vehicle.get("lap_dist"), context["track_length_m"])
+             if vehicle and vehicle.get("in_pits") is not True else None)
     finish = finish_projection(completed, timing, pace_times, context["session_type"] == "Race")
     provider = context["simulator_provider"]
     resources, known = lmu_resources(fuel, sample, laps) if provider == "lmu" else ([], False)
     manual = planned_stop_lap if type(planned_stop_lap) is int else None
     result = plan_resources(resources, completed, finish, manual_stop=manual,
                             active=context["live"] and vehicle is not None and context["session_type"] == "Race"
-                            and context["finish_status"] == 0, capability_known=known)
+                            and context["finish_status"] == 0, capability_known=known, phase=phase)
     result.update(session_id=session_id, participant_id=participant_id, simulator_provider=provider,
                   provider_pit_settings=pit_settings(result) if provider == "lmu" else None,
                   diagnostics={"fuel": fuel, "energy_history_samples": len(sample.get("energy_history") or []),

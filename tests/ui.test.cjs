@@ -1027,6 +1027,30 @@ test('finish estimates, balanced and no-stop states remain explicit', () => {
   d.status='box_this_lap';assert.match(helpers().strategyWidget(d),/BOX THIS LAP/);
 });
 
+test('STR-001: reserve-only and uncertain finishes are advisory, a genuine shortage stays a clear warning', () => {
+  const h = helpers(), d = strategyDemo(); d.provider_pit_settings = null;
+  d.finish_projection = {kind: 'timed_estimate', finish_lap: 42, finish_lap_min: 41, finish_lap_max: 43, uncertain: true, pace_seconds: 117.5}; d.lap_phase_known = true;
+  d.status = 'finish_reachable_low_reserve'; d.finish_certain = true; d.planned_stop_lap = null;
+  d.reserve_shortfall = [{resource_kind: 'fuel', laps: .4}]; d.possible_shortfall = [];
+  let html = h.strategyWidget(d);
+  assert.match(html, /No immediate stop · reserve below target/); assert.match(html, /strategy-attention/);
+  assert.match(html, /Projected finish ≈ L41–L43/); assert.match(html, /pace-based estimate; bounds not guaranteed/); assert.doesNotMatch(html, /strategy-danger|BOX THIS LAP|Resource stop required/);
+  assert.match(html, /safety reserve is not fully covered\. No immediate stop is recommended/);
+  assert.match(html, /Fuel reserve short by 0\.4 laps · finish still reachable/);
+  d.finish_certain = false; d.possible_shortfall = [{resource_kind: 'energy', laps: .3}];
+  html = h.strategyWidget(d);
+  assert.match(html, /latest possible one \(L43\)\. Whether a stop is needed depends on the lap the flag falls; no stop is required now/);
+  assert.match(html, /would be short by 0\.3 laps if the finish is the latest possible lap \(L43\)/);
+  d.lap_phase_known = false; assert.match(h.strategyWidget(d), /\(lap position unknown\)/);
+  // A genuine shortage keeps the danger copy and says what the number means.
+  d.status = 'finish_shortfall'; d.shortfall = [{resource_kind: 'fuel', laps: .5, includes_reserve: false}];
+  html = h.strategyWidget(d);
+  assert.match(html, /strategy-danger/); assert.match(html, /Finish resource shortfall/);
+  assert.match(html, /Fuel short by 0\.5 laps \(to the earliest possible finish\)/);
+  d.status = 'stop_required'; d.shortfall = [{resource_kind: 'fuel', laps: .5, includes_reserve: true}];
+  assert.match(h.strategyWidget(d), /short by 0\.5 laps \(including reserve\)/);
+});
+
 test('unknown capability and unavailable values render safely without provider string injection', () => {
   const d=strategyDemo();d.status='capability_unknown';d.provider_pit_settings=null;
   d.resources[0].current=null;d.resources[0].sample_count='<img onerror=x>';
@@ -2477,7 +2501,7 @@ test('capability, finish and stop states carry one plain sentence; unknown statu
   d.status = 'capability_unknown'; assert.match(h.strategyWidget(d), /not reported yet whether this car uses Virtual Energy\. No stop is planned until it does/);
   d.status = 'finish_unknown'; assert.match(h.strategyWidget(d), /confirmed lap limit, or the session end time plus at least 3 clean laps/);
   d.status = 'stop_required'; d.plan_source = 'auto'; assert.match(h.strategyWidget(d), /stop no later than the latest resource-safe stop lap/);
-  d.status = 'no_stop_required'; assert.match(h.strategyWidget(d), /range covers the finish including the reserve/);
+  d.status = 'no_stop_required'; assert.match(h.strategyWidget(d), /estimated pace the modeled finish and reserve are covered/);
   d.status = 'something_new'; const other = h.strategyWidget(d);
   assert.match(other, /Resource strategy unavailable/); assert.doesNotMatch(other, /strategy-why/);
 });

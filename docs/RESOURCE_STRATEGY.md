@@ -23,7 +23,7 @@ Runtime scoring supplies fresh completed laps and the session clock. It returns:
 - `status`, `simulator_provider`, `completed_laps`, `finish_projection`;
 - `resources`, `reserve_laps`, `limiting_resource`, `effective_range_laps`;
 - `latest_safe_stop_lap`, `planned_stop_lap`, `plan_source`, `planned_stop_safe`;
-- `shortfall`, `at_pit`, `next_stint_requirements`, `additional_stop_required`;
+- `shortfall`, `reserve_shortfall`, `possible_shortfall`, `finish_certain`, `at_pit`, `next_stint_requirements`, `additional_stop_required`;
 - optional `provider_pit_settings` and independent Fuel diagnostics.
 
 The existing Fuel endpoint and Fuel Foundation are unchanged. Fuel uses Stintara
@@ -33,6 +33,58 @@ latest strategy sample; freshness is 0–15 seconds. Historical numbers may rema
 visible, but stale samples do not enable planning. Ended/stale sessions, missing
 fresh participant scoring and nonzero finish codes (including unknown codes)
 receive no active pit recommendation. FIN, DNF and DSQ remain provider states.
+
+## Finish range and stop statuses (STR-001, #97)
+
+Status: implemented and covered by synthetic tests (`tests/test_strategy_finish.py`, API and UI regressions);
+**not yet validated against a live race**. The motivating evidence is an offline reconstruction of one timed
+race (see #97); no live Strategy screenshots exist.
+
+**Finish projection is a range.** A car finishes at its first line crossing after the *leader* took the flag, and
+the leader takes it at its first crossing after the clock expired. Neither the car's position in time within its lap
+nor the leader's flag time is observed, so `finish_projection` returns, for a timed race:
+
+**These are pace-based estimates, not guaranteed bounds on the actual finish.** They assume the recent median lap
+pace remains representative; traffic, incidents, pace changes and unknown leader flag timing can shift the real
+finish outside this range. The API names `finish_lap_min`, `finish_lap_max` and `finish_certain` describe only the
+modeled scenarios; `finish_certain` is **not** a guarantee that the car will finish without stopping.
+
+- `finish_lap_min = completed + max(1, ceil(remaining / pace))`: the earliest estimated finish at the current median pace, not a strict lower bound if pace changes;
+- `finish_lap = finish_lap_min + 1`: the established conservative planning bound (the previous single value);
+- `finish_lap_max = finish_lap_min + 2` (`+ 1` once the clock expired): the conservative upper scenario within this pace model. Only `finish_certain`
+  relies on it. An expired clock alone never collapses the range, because a car may still cross before the leader.
+
+A lap-limited race is exact (all three equal). The earlier projection reported only `finish_lap`.
+
+**Lap position is used for distance only.** With a trusted share of the current lap already driven
+(`lap_dist / track_length_m` of a fresh observation of this car, not in the pits, plausible value only; reported as
+`lap_phase_known`), the planner measures distances from the car's position: finish distance, latest safe stop and
+the arrival amounts at the stop. It is **not** used to shift the crossing count, because distance is not elapsed time
+on a circuit with varying speed. Unknown position counts as 0 (the car just crossed the line), which is conservative.
+
+**Three outcomes instead of two.** `r` is the fixed 1.0 lap reserve; `d` the range of the limiting resource.
+
+| Status | Condition | Instruction |
+| --- | --- | --- |
+| `no_stop_required` | `d >= needed(finish_lap) + r` | none |
+| `finish_reachable_low_reserve` | `needed(finish_lap_min) <= d < needed(finish_lap) + r` | **none**; `finish_certain` is true only when `d` reaches even `finish_lap_max`; `reserve_shortfall` / `possible_shortfall` list the resources and laps |
+| `stop_required` / `box_this_lap` | `d < needed(finish_lap_min)` and a stop before the earliest finish helps | stop, with pit settings |
+| `finish_shortfall` | `d < needed(finish_lap_min)` and the stop would fall on or after the earliest possible final lap | warning only; no stop lap, no pit settings, shortfall without reserve (`includes_reserve: false`) |
+
+Fuel and VE are judged independently (`d` is the minimum of both). A manual `planned_stop_lap` keeps its
+previous behaviour. The reserve is unchanged and not configurable (a configurable reserve is a possible follow-up;
+it must never hide a real shortfall). A green `no_stop_required` covers the modeled conservative finish bound plus reserve at the current estimated
+pace. It does not guarantee that the real race will end within the predicted lap range. The page shows the range as `finish_lap_min`–`finish_lap_max` and names the latest possible lap in its warnings.
+
+**Known limit.** Because the position in time is unknown, the earliest finish dips by one lap late in a lap and
+status can alternate between the advisory and the stop statuses when the range is within about one lap of the
+finish distance. A car with about a lap of spare range never sees an urgent status (regression-tested); a car that is
+genuinely short is still warned, though the warning can flicker in that one-lap band. Observed crossing times would remove
+this and are a possible follow-up.
+
+**Pre-race planning is unchanged.** `prerace.py` keeps its extra flag lap, 2 % pace margin and reserve for the *start
+load*: there is no position, pace or consumption yet, and too little at the start cannot be repaired by a stop
+decision later. The conservative bound belongs there; it is pinned by a test.
 
 ## Energy transport and persistence
 

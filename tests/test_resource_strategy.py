@@ -174,10 +174,11 @@ def test_finish_laps_timed_upper_bound_and_pace():
     assert finish_projection(28, dict(configured_laps=48), [])['finish_lap'] == 48
     t = dict(end_et_seconds=4800, remaining_seconds=4800 - 2880, configured_laps=999)
     f = finish_projection(28, t, [100, 102, 101, None, -1, math.nan])
-    assert f == dict(kind='timed_estimate', finish_lap=49, pace_seconds=101)
+    assert f == dict(kind='timed_estimate', finish_lap=49, finish_lap_min=48, finish_lap_max=50, uncertain=True,
+                     pace_seconds=101)
     assert finish_projection(28, t, [100, 101])['kind'] == 'unavailable'
     assert finish_projection(28, t, [100]*3, race=False)['kind'] == 'unavailable'
-    assert finish_projection(28, dict(end_et_seconds=60, remaining_seconds=0), [100]*3)['finish_lap'] == 29
+    assert finish_projection(28, dict(end_et_seconds=60, remaining_seconds=0), [100]*3)['finish_lap'] == 30
     # An unknown end (or unknown remaining time) never yields a timed estimate.
     assert finish_projection(28, dict(end_et_seconds=None, remaining_seconds=None), [100]*3)['kind'] == 'unavailable'
     assert finish_projection(28, dict(end_et_seconds=4800, remaining_seconds=None), [100]*3)['kind'] == 'unavailable'
