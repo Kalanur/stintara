@@ -114,11 +114,9 @@ def finish_projection(completed, timing, lap_times, race=True, phase=None):
         # The tolerance only absorbs float noise at an exact crossing; it never moves a real boundary.
         crossings = math.ceil(remaining + (phase if known else 0) - 1e-9) if remaining > 0 else 0
         lower = completed + max(1, crossings)
-        # An expired clock leaves exactly the next crossing; otherwise one more crossing is possible.
-        upper = lower + 1 if remaining > 0 else lower
-        if not known:
-            upper = completed + math.ceil(remaining) + 1   # the established bound without the lap phase
-            lower = min(lower, upper)
+        # One more crossing is possible even after the clock expired: a car may cross before the leader takes the
+        # flag. Nothing here observes the leader's flag, so clock expiry alone never collapses the range.
+        upper = lower + 1
         return dict(kind="timed_estimate", finish_lap=upper, finish_lap_min=lower, uncertain=lower != upper,
                     pace_seconds=typical, lap_phase_known=bool(known))
     laps = timing.get("configured_laps")

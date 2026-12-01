@@ -178,7 +178,7 @@ def test_finish_laps_timed_upper_bound_and_pace():
                      lap_phase_known=False)
     assert finish_projection(28, t, [100, 101])['kind'] == 'unavailable'
     assert finish_projection(28, t, [100]*3, race=False)['kind'] == 'unavailable'
-    assert finish_projection(28, dict(end_et_seconds=60, remaining_seconds=0), [100]*3)['finish_lap'] == 29
+    assert finish_projection(28, dict(end_et_seconds=60, remaining_seconds=0), [100]*3)['finish_lap'] == 30
     # An unknown end (or unknown remaining time) never yields a timed estimate.
     assert finish_projection(28, dict(end_et_seconds=None, remaining_seconds=None), [100]*3)['kind'] == 'unavailable'
     assert finish_projection(28, dict(end_et_seconds=4800, remaining_seconds=None), [100]*3)['kind'] == 'unavailable'

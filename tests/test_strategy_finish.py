@@ -47,10 +47,20 @@ def test_lap_phase_makes_the_crossing_count_exact_and_stable_inside_a_lap():
     assert lows == {LAPPED_LAPS, LAPPED_LAPS - 1}
 
 
-def test_expired_clock_leaves_the_next_crossing_only():
+def test_expired_clock_keeps_the_range_until_the_leader_is_known_to_have_finished():
     f = timed(40, 0, phase=.3)
-    assert (f['finish_lap_min'], f['finish_lap'], f['uncertain']) == (41, 41, False)
-    assert timed(40, 0)['finish_lap'] == 41
+    assert (f['finish_lap_min'], f['finish_lap'], f['uncertain']) == (41, 42, True)
+    assert timed(40, 0)['finish_lap'] == 42
+
+
+def test_expired_clock_does_not_hide_a_possible_extra_lap():
+    # Review finding: lap 40, 90 % driven, clock expired, 0.5 lap of range. The next crossing needs 0.1 lap, but a
+    # car that crosses before the leader needs 1.1 laps: that must stay visible, and must not become an instruction.
+    f = timed(40, 0, phase=.9)
+    p = plan_resources(res(.5), 40, f, phase=.9)
+    assert p['status'] == 'finish_reachable_low_reserve' and p['finish_certain'] is False
+    assert {r['resource_kind'] for r in p['possible_shortfall']} == {'fuel', 'energy'}
+    assert p['planned_stop_lap'] is None and pit_settings(p) is None
 
 
 def test_exact_lap_race_has_no_range():
