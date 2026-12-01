@@ -23,7 +23,7 @@ Runtime scoring supplies fresh completed laps and the session clock. It returns:
 - `status`, `simulator_provider`, `completed_laps`, `finish_projection`;
 - `resources`, `reserve_laps`, `limiting_resource`, `effective_range_laps`;
 - `latest_safe_stop_lap`, `planned_stop_lap`, `plan_source`, `planned_stop_safe`;
-- `shortfall`, `at_pit`, `next_stint_requirements`, `additional_stop_required`;
+- `shortfall`, `reserve_shortfall`, `possible_shortfall`, `finish_certain`, `at_pit`, `next_stint_requirements`, `additional_stop_required`;
 - optional `provider_pit_settings` and independent Fuel diagnostics.
 
 The existing Fuel endpoint and Fuel Foundation are unchanged. Fuel uses Stintara
@@ -33,6 +33,42 @@ latest strategy sample; freshness is 0–15 seconds. Historical numbers may rema
 visible, but stale samples do not enable planning. Ended/stale sessions, missing
 fresh participant scoring and nonzero finish codes (including unknown codes)
 receive no active pit recommendation. FIN, DNF and DSQ remain provider states.
+
+## Finish range and stop statuses (STR-001, #97)
+
+Status: implemented and covered by synthetic tests (`tests/test_strategy_finish.py`, API and UI regressions);
+**not yet validated against a live race**. The motivating evidence is an offline reconstruction of one timed
+race (see #97); no live Strategy screenshots exist.
+
+**Finish projection is a range.** `finish_projection` returns `finish_lap_min` (earliest possible finish),
+`finish_lap` (the established conservative bound, still the upper end), `uncertain` and `lap_phase_known`.
+A car finishes at its first line crossing after the *leader* took the flag, and the leader takes it at its first
+crossing after the clock expired. A lapped car therefore usually finishes at the first crossing after the clock
+(`finish_lap_min`), but a crossing between the clock and the leader's flag costs one more lap (`finish_lap`);
+the pace alone cannot say which. With the lap phase (`lap_dist / track_length_m` of a fresh observation of this
+car, not in the pits, plausible value only) the crossing count is `ceil(remaining / pace + phase)` and no longer
+jumps inside a lap; without it the bounds are `ceil(remaining / pace)` and that + 1. Lap-limited races are exact.
+Race clock expired: exactly the next crossing. The previous projection reported only the upper bound.
+
+**Three outcomes instead of two.** Distances are measured from the car's position (the share of the current lap
+already driven is not left to drive; unknown phase counts as 0, which is conservative). `r` is the fixed 1.0 lap reserve.
+
+| Status | Condition (limiting resource range `d`) | Instruction |
+| --- | --- | --- |
+| `no_stop_required` | `d >= needed + r` | none |
+| `finish_reachable_low_reserve` | `needed_best <= d < needed + r` | **none**; `finish_certain` tells whether even the conservative finish is reached; `reserve_shortfall` / `possible_shortfall` list the resources and laps |
+| `stop_required` / `box_this_lap` | `d < needed_best` and a stop before the earliest finish helps | stop, with pit settings |
+| `finish_shortfall` | `d < needed_best` and the stop would fall on or after the earliest possible final lap | warning only; no stop lap, no pit settings, shortfall without reserve (`includes_reserve: false`) |
+
+Fuel and VE are judged independently (`d` is the minimum of both). A manual `planned_stop_lap` keeps its
+previous behaviour. The reserve is unchanged and not configurable (a configurable reserve is a possible follow-up;
+it must never hide a real shortfall). Without the lap phase the position inside the lap is unknown, so a car with
+less than about one lap of spare range may still see an urgent status that a known phase would not show; the page
+marks the finish as "(lap position unknown)".
+
+**Pre-race planning is unchanged.** `prerace.py` keeps its extra flag lap, 2 % pace margin and reserve for the *start
+load*: there is no position, pace or consumption yet, and too little at the start cannot be repaired by a stop
+decision later. The conservative bound belongs there; it is pinned by a test.
 
 ## Energy transport and persistence
 

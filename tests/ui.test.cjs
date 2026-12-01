@@ -1027,6 +1027,30 @@ test('finish estimates, balanced and no-stop states remain explicit', () => {
   d.status='box_this_lap';assert.match(helpers().strategyWidget(d),/BOX THIS LAP/);
 });
 
+test('STR-001: reserve-only and uncertain finishes are advisory, a genuine shortage stays a clear warning', () => {
+  const h = helpers(), d = strategyDemo(); d.provider_pit_settings = null;
+  d.finish_projection = {kind: 'timed_estimate', finish_lap: 42, finish_lap_min: 41, uncertain: true, pace_seconds: 117.5, lap_phase_known: true};
+  d.status = 'finish_reachable_low_reserve'; d.finish_certain = true; d.planned_stop_lap = null;
+  d.reserve_shortfall = [{resource_kind: 'fuel', laps: .4}]; d.possible_shortfall = [];
+  let html = h.strategyWidget(d);
+  assert.match(html, /No stop required · reserve below target/); assert.match(html, /strategy-attention/);
+  assert.match(html, /Projected finish ≈ L41–L42/); assert.doesNotMatch(html, /strategy-danger|BOX THIS LAP|Resource stop required/);
+  assert.match(html, /safety reserve is not fully covered\. No stop is required/);
+  assert.match(html, /Fuel reserve short by 0\.4 laps · finish still reachable/);
+  d.finish_certain = false; d.possible_shortfall = [{resource_kind: 'energy', laps: .3}];
+  html = h.strategyWidget(d);
+  assert.match(html, /depends on the lap the flag falls; no stop is required now/);
+  assert.match(html, /would be short by 0\.3 laps if the finish is the conservative bound/);
+  d.finish_projection.lap_phase_known = false; assert.match(h.strategyWidget(d), /\(lap position unknown\)/);
+  // A genuine shortage keeps the danger copy and says what the number means.
+  d.status = 'finish_shortfall'; d.shortfall = [{resource_kind: 'fuel', laps: .5, includes_reserve: false}];
+  html = h.strategyWidget(d);
+  assert.match(html, /strategy-danger/); assert.match(html, /Finish resource shortfall/);
+  assert.match(html, /Fuel short by 0\.5 laps \(to the earliest possible finish\)/);
+  d.status = 'stop_required'; d.shortfall = [{resource_kind: 'fuel', laps: .5, includes_reserve: true}];
+  assert.match(h.strategyWidget(d), /short by 0\.5 laps \(including reserve\)/);
+});
+
 test('unknown capability and unavailable values render safely without provider string injection', () => {
   const d=strategyDemo();d.status='capability_unknown';d.provider_pit_settings=null;
   d.resources[0].current=null;d.resources[0].sample_count='<img onerror=x>';
