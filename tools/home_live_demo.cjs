@@ -26,7 +26,11 @@ const CARDS = [
     started_at:'2026-12-06T16:00:00Z',participant_count:40,
     verified_drivers:[driver('long','An Unusually Long Synthetic Display Name For Wrapping Checks'),driver('x','<img src=x onerror=alert(1)>')]},
 ];
-const VIEWPORTS = [[1366,768,'Chromebook 1366x768'],[1280,800,'Chromebook 1280x800'],[768,1024,'tablet 768x1024'],[375,812,'phone 375x812']];
+// The last entry repeats the phone size with a deliberately wide font (Verdana on Windows, DejaVu Sans on Linux CI):
+// text metrics differ between platforms, and the compact two-chip line must not depend on the local system font.
+const WIDE_FONT = 'body{font-family:Verdana,"DejaVu Sans",sans-serif !important}';
+const VIEWPORTS = [[1366,768,'Chromebook 1366x768'],[1280,800,'Chromebook 1280x800'],[768,1024,'tablet 768x1024'],[375,812,'phone 375x812'],
+  [375,812,'phone 375x812 wide font',WIDE_FONT]];
 
 async function verifyHome(channel) {
   const {chromium} = require('playwright');
@@ -36,7 +40,7 @@ async function verifyHome(channel) {
   const browser = await chromium.launch({headless:true,...(channel?{channel}:{})});
   const problems = [];
   try {
-    for (const [width,height,label] of VIEWPORTS) {
+    for (const [width,height,label,css] of VIEWPORTS) {
       const page = await browser.newPage({viewport:{width,height},reducedMotion:'reduce',isMobile:width < 768,hasTouch:width < 768});
       page.on('console',m=>{ if (m.type()==='error') problems.push(`${label} console: ${m.text()}`); });
       page.on('pageerror',e=>problems.push(`${label} pageerror: ${e.message}`));
@@ -50,6 +54,7 @@ async function verifyHome(channel) {
       });
       await page.goto('http://stintara.example.invalid/');
       await page.locator('.live-card').nth(CARDS.length - 1).waitFor();
+      if (css) await page.addStyleTag({content:css});
       const m = await page.evaluate(() => {
         const box = e => e.getBoundingClientRect();
         return {
@@ -75,9 +80,9 @@ async function verifyHome(channel) {
       assert.deepEqual(m.cards[1].chips.map(c => c.href),['/drivers/sam-placeholder/live'],`${where}: split 2`);
       // Two drivers stay compact on one line; three collapse to two chips plus +1; no binding means no chip.
       assert.equal(new Set(m.cards[2].chips.map(c => c.top)).size,1,`${where}: two chips on one line`);
-      assert.deepEqual(m.cards[3].chips.map(c => c.text.replace(/^👤/,'')),['Driver A','Driver B','+1'],`${where}: +N`);
+      assert.deepEqual(m.cards[3].chips.map(c => c.text),['Driver A','Driver B','+1'],`${where}: +N`);
       assert.equal(m.cards[4].chips.length,0,`${where}: no chip without a verified driver`);
-      await page.screenshot({path:path.join(output,`home-live-${width}x${height}.png`),fullPage:true});
+      await page.screenshot({path:path.join(output,`home-live-${width}x${height}${css ? '-wide-font' : ''}.png`),fullPage:true});
       if (width === 1366) {                                     // the chip is a real link to Driver Live
         await page.locator('.live-card').first().locator('a.chip').click();
         await page.waitForURL('**/drivers/alex-example/live');

@@ -9,7 +9,8 @@ body{font-family:system-ui,sans-serif;max-width:960px;margin:40px auto;padding:0
 .stype{font-weight:700;color:#fff}.drivers{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;min-width:0}
 .chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 10px;border:1px solid #3a6;border-radius:999px;background:#18261d;color:#e8fff0;text-decoration:none;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
 a.chip:hover,a.chip:focus-visible{background:#22382a;outline:2px solid #57d68d;outline-offset:1px}.chip.more{border-color:#444;background:#202020;color:#ccc}
-.live-meta{font-size:14px}.sid{font-size:12px;font-family:ui-monospace,monospace}
+.live-meta{font-size:14px}.sid{font-size:12px;font-family:ui-monospace,monospace}.chip svg{flex:none;width:11px;height:11px;fill:currentColor;opacity:.75}
+@media (max-width:480px){body{margin:24px auto;padding:0 12px}.card{padding:14px}.chip{padding:3px 8px;gap:4px}}
 </style>
 </head><body>
 <h1>Stintara</h1><p class="muted">LIVE SESSIONS</p><div id="live">Loading…</div>
@@ -50,6 +51,8 @@ async function refreshRecent() {
 // Verified Stintara drivers of a live session (#70). They come only from the server's verified agent binding
 // (verified_drivers), never from participant names; no data, no chip. Two chips fit one line, more collapse to +N.
 const MAX_CHIPS = 2;
+// Fixed-size inline icon: emoji widths differ between platforms and fonts and would break the one-line layout.
+const PERSON_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="5" r="3.2"/><path d="M1.8 15c.6-3.4 3.1-5.4 6.2-5.4s5.6 2 6.2 5.4z"/></svg>';
 // A malformed entry is skipped on its own (never breaks the other chips or cards): slug and name must be strings and
 // the slug must be encodable and not a dot segment.
 function chipHref(slug) {
@@ -60,7 +63,7 @@ function driverChips(list) {
   const drivers = (Array.isArray(list) ? list : []).filter(d => d && typeof d.display_name === 'string' && chipHref(d.slug));
   if (!drivers.length) return '';
   const shown = drivers.slice(0, MAX_CHIPS).map(d =>
-    `<a class="chip" href="${esc(chipHref(d.slug))}" title="Driver Live: ${esc(d.display_name)}"><span aria-hidden="true">👤</span>${esc(d.display_name)}</a>`);
+    `<a class="chip" href="${esc(chipHref(d.slug))}" title="Driver Live: ${esc(d.display_name)}">${PERSON_ICON}${esc(d.display_name)}</a>`);
   const rest = drivers.slice(MAX_CHIPS);
   if (rest.length) shown.push(`<span class="chip more" title="${esc(rest.map(d => d.display_name).join(', '))}">+${rest.length}</span>`);
   return `<div class="drivers" aria-label="Verified Stintara drivers">${shown.join('')}</div>`;
