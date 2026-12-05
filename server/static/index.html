@@ -5,6 +5,11 @@
 <title>Stintara</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:960px;margin:40px auto;padding:0 20px;background:#111;color:#eee}a{color:#fff}.muted{color:#999}.card{border:1px solid #333;border-radius:14px;padding:18px;margin:14px 0;background:#171717}.live{color:#57d68d;font-weight:700}.big{font-size:28px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:12px}.metric{background:#202020;padding:12px;border-radius:10px}.complete{color:#9aa7b4;font-weight:700}
+.live-card h2{margin:6px 0 4px;font-size:22px;overflow-wrap:anywhere}.live-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.stype{font-weight:700;color:#fff}.drivers{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;min-width:0}
+.chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 10px;border:1px solid #3a6;border-radius:999px;background:#18261d;color:#e8fff0;text-decoration:none;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+a.chip:hover,a.chip:focus-visible{background:#22382a;outline:2px solid #57d68d;outline-offset:1px}.chip.more{border-color:#444;background:#202020;color:#ccc}
+.live-meta{font-size:14px}.sid{font-size:12px;font-family:ui-monospace,monospace}
 </style>
 </head><body>
 <h1>Stintara</h1><p class="muted">LIVE SESSIONS</p><div id="live">Loading…</div>
@@ -42,17 +47,35 @@ async function refreshRecent() {
       : '<div class="card muted">No completed races stored yet.</div>';
   } catch (error) { root.textContent = 'Recent results unavailable.'; }
 }
+// Verified Stintara drivers of a live session (#70). They come only from the server's verified agent binding
+// (verified_drivers), never from participant names; no data, no chip. Two chips fit one line, more collapse to +N.
+const MAX_CHIPS = 2;
+function driverChips(list) {
+  const drivers = Array.isArray(list) ? list.filter(d => d && typeof d.slug === 'string' && !/^\.{0,2}$/.test(d.slug)) : [];
+  if (!drivers.length) return '';
+  const shown = drivers.slice(0, MAX_CHIPS).map(d =>
+    `<a class="chip" href="/drivers/${esc(encodeURIComponent(d.slug))}/live" title="Driver Live: ${esc(d.display_name)}"><span aria-hidden="true">👤</span>${esc(d.display_name)}</a>`);
+  const rest = drivers.slice(MAX_CHIPS);
+  if (rest.length) shown.push(`<span class="chip more" title="${esc(rest.map(d => d.display_name).join(', '))}">+${rest.length}</span>`);
+  return `<div class="drivers" aria-label="Verified Stintara drivers">${shown.join('')}</div>`;
+}
+const shortId = value => String(value ?? '').slice(0, 8);
+function liveCard(x) {
+  const started = when(x.started_at);
+  return `<div class="card live-card">
+      <div class="live-head"><span class="live">Receiving scoring</span><span class="stype">${esc(x.session_type)}</span></div>
+      <h2>${esc(x.track_name)}</h2>${driverChips(x.verified_drivers)}
+      <div class="muted live-meta">${esc(x.simulator_provider)} · ${esc(x.participant_count)} participants${started ? ` · Started ${esc(started)}` : ''}</div>
+      <p class="muted sid" title="Session ${esc(x.id)}">Session ${esc(shortId(x.id))}…</p>
+      <p><a href="/sessions/${esc(encodeURIComponent(x.id))}/live">Watch full field →</a></p></div>`;
+}
 let ticks = 0;
 async function refresh() {
   if (++ticks % 30 === 0) refreshRecent();
   const root = document.querySelector('#live');
   try {
     const data = await getJSON('/api/sessions/live');
-    root.innerHTML = data.length ? data.map(x => `<div class="card">
-      <div class="live">Receiving scoring</div><h2>${esc(x.track_name)}</h2>
-      <div>${esc(x.simulator_provider)} · ${esc(x.session_type)} · ${esc(x.participant_count)} participants</div>
-      <p class="muted">Started ${esc(x.started_at)}<br>Session ${esc(x.id)}</p>
-      <p><a href="/sessions/${esc(encodeURIComponent(x.id))}/live">Watch full field →</a></p></div>`).join('')
+    root.innerHTML = data.length ? data.map(liveCard).join('')
       : '<div class="card muted">No live sessions are currently receiving scoring.</div>';
   } catch (error) { root.textContent = error.message; }
   finally { setTimeout(refresh, 1000); }

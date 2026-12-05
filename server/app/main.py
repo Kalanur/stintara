@@ -11,12 +11,13 @@ from collections import deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 import asyncpg
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import ValidationError
 
 from . import agent_compat, history, session_meta, track_repo, visibility
@@ -359,9 +360,27 @@ async def driver_live_page(slug: str) -> HTMLResponse:
     return HTMLResponse(inject_build_label(html.replace("__DRIVER_SLUG__", json.dumps(slug).replace("<", "\\u003c"))))
 
 
+@app.get("/live/{slug}")
+async def driver_live_alias(slug: str) -> RedirectResponse:
+    """Short link to Driver Live (#70). No database read: known and unknown slugs get the same redirect, so the
+    status code never reveals whether a driver exists."""
+    return RedirectResponse(f"/drivers/{quote(slug, safe='')}/live", status_code=307)
+
+
+# Verified driver binding (#70), the one rule behind /api/live, Driver Live, the pre-race evidence and the
+# verified_drivers of /api/sessions/live. Participant `sp` of live session `s` counts as driven by the Stintara driver
+# sp.driver_id only while an *enabled*, token-authenticated agent of that very driver holds a fresh (<= 15 s), not
+# ended observation of `s`. A display name never establishes a binding; a disabled agent never keeps one alive
+# (enabled is otherwise checked only when an agent connects). Freshness is the same window as SESSION_LIVE_SQL.
+LIVE_FRESHNESS_SQL = "o.ended_at IS NULL AND o.last_seen_at > now() - interval '15 seconds'"
+VERIFIED_BINDING_SQL = f"""s.status='live' AND EXISTS (
+    SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
+    WHERE o.session_id=s.id AND a.driver_id=sp.driver_id AND a.enabled AND {LIVE_FRESHNESS_SQL})"""
+
+
 async def get_live_rows(slug: str | None = None) -> list[dict[str, Any]]:
     assert pool
-    query = """
+    query = f"""
         SELECT s.id AS session_id, s.session_type, s.track_name, s.track_length_m,
                s.started_at, d.slug, d.display_name,
                sp.position, sp.total_laps, sp.last_lap_time, sp.best_lap_time,
@@ -369,9 +388,7 @@ async def get_live_rows(slug: str | None = None) -> list[dict[str, Any]]:
           FROM sessions s
           JOIN session_participants sp ON sp.session_id=s.id
           JOIN drivers d ON d.id=sp.driver_id
-         WHERE s.status='live' AND EXISTS (SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
-             WHERE o.session_id=s.id AND a.driver_id=sp.driver_id AND o.ended_at IS NULL
-             AND o.last_seen_at > now() - interval '15 seconds')
+         WHERE {VERIFIED_BINDING_SQL}
     """
     args: list[Any] = []
     if slug is not None:
@@ -408,9 +425,18 @@ async def session_live_page(session_id: UUID) -> HTMLResponse:
 
 
 # Freshness describes the observation feed, not whether a race is finished.
-SESSION_LIVE_SQL = """s.status='live' AND EXISTS (
-    SELECT 1 FROM session_observations o WHERE o.session_id=s.id
-    AND o.ended_at IS NULL AND o.last_seen_at > now() - interval '15 seconds')"""
+SESSION_LIVE_SQL = f"""s.status='live' AND EXISTS (
+    SELECT 1 FROM session_observations o WHERE o.session_id=s.id AND {LIVE_FRESHNESS_SQL})"""
+
+
+# Per live session: the drivers verified by VERIFIED_BINDING_SQL, one entry per driver, ordered by slug. A driver
+# bound to more than one participant of the session (#63: ambiguous binding) is left out (fail-closed, the same
+# rule as store_lap_snapshots' `mapped == 1`). Only the public driver fields leave the database.
+LIVE_CARD_DRIVERS_SQL = f"""
+    SELECT json_agg(json_build_object('slug', v.slug, 'display_name', v.display_name) ORDER BY v.slug)
+    FROM (SELECT d.slug, d.display_name FROM session_participants sp JOIN drivers d ON d.id=sp.driver_id
+          WHERE sp.session_id=s.id AND {VERIFIED_BINDING_SQL}
+          GROUP BY d.id, d.slug, d.display_name HAVING count(*) = 1) v"""
 
 
 @app.get("/api/sessions/live")
@@ -419,10 +445,12 @@ async def api_live_sessions() -> list[dict[str, Any]]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(f"""
             SELECT s.id, s.track_name, s.session_type, s.simulator_provider, s.started_at,
-                   (SELECT count(*) FROM session_participants p WHERE p.session_id=s.id) AS participant_count
+                   (SELECT count(*) FROM session_participants p WHERE p.session_id=s.id) AS participant_count,
+                   ({LIVE_CARD_DRIVERS_SQL}) AS verified_drivers
             FROM sessions s WHERE {SESSION_LIVE_SQL} ORDER BY s.started_at DESC, s.id
         """)
-    return [dict(row) for row in rows]
+    return [{**dict(row), "verified_drivers": [public_driver(d) for d in json.loads(row["verified_drivers"] or "[]")]}
+            for row in rows]
 
 
 @app.get("/api/sessions/history")
@@ -653,14 +681,11 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
     return result
 
 
-PRERACE_SESSION_SQL = """
+PRERACE_SESSION_SQL = f"""
     SELECT s.id,s.session_type,s.track_name,s.simulator_provider,s.session_laps,s.session_laps_confirmed,
            s.session_duration_seconds
     FROM sessions s JOIN session_participants sp ON sp.session_id=s.id
-    WHERE sp.driver_id=$1 AND s.status='live' AND EXISTS (
-        SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
-        WHERE o.session_id=s.id AND a.driver_id=sp.driver_id AND o.ended_at IS NULL
-        AND o.last_seen_at > now() - interval '15 seconds')
+    WHERE sp.driver_id=$1 AND {VERIFIED_BINDING_SQL}
     ORDER BY s.started_at DESC LIMIT 2"""
 
 
@@ -733,13 +758,11 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
         if not driver:
             raise HTTPException(404, "driver not found")
         session = await conn.fetchrow(
-            """
+            f"""
             SELECT s.id, s.track_name, s.session_type, s.simulator_provider, s.started_at, s.status, s.weather
             FROM sessions s
             JOIN session_participants sp ON sp.session_id=s.id
-            WHERE sp.driver_id=$1 AND s.status='live' AND EXISTS (SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
-             WHERE o.session_id=s.id AND a.driver_id=sp.driver_id AND o.ended_at IS NULL
-             AND o.last_seen_at > now() - interval '15 seconds')
+            WHERE sp.driver_id=$1 AND {VERIFIED_BINDING_SQL}
             ORDER BY s.started_at DESC LIMIT 1
             """, driver["id"]
         )
