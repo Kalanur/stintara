@@ -71,6 +71,8 @@ jobs:
         run: node tools/engineer_demo.cjs --viewports
       - name: Check real-browser Driver Live viewports
         run: node tools/driver_live_demo.cjs --viewports
+      - name: Check real-browser home live card viewports
+        run: node tools/home_live_demo.cjs --viewports
       - name: Upload synthetic browser diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -79,6 +81,7 @@ jobs:
           path: |
             build/engineer-v02-*.png
             build/driver-live-*.png
+            build/home-live-*.png
           if-no-files-found: warn
           retention-days: 5
 

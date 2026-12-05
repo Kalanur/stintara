@@ -40,7 +40,8 @@ One module, `server/app/visibility.py`, defines the rule; every public read of s
 | `GET /api/sessions/{id}/live` | Session row must be visible, else 404. Previous/next navigation references are joined only when that neighbour is itself public. |
 | `GET /api/sessions/{id}/participants/{pid}/fuel`, `/strategy` | Same session predicate in the participant lookup; 404 otherwise. |
 | `GET /api/sessions/{id}/vehicles` | Runtime-only, answers only for a session with a fresh observation; unchanged. |
-| `GET /api/sessions/live`, `/api/live`, `/api/drivers/{slug}/live`, `/prerace` | Only sessions with a fresh (15 s) observation; always inside the contract. |
+| `GET /api/sessions/live`, `/api/live`, `/api/drivers/{slug}/live`, `/prerace` | Only sessions with a fresh (15 s) observation; always inside the contract. A driver appears only through the verified binding `VERIFIED_BINDING_SQL` (enabled agent of that driver with a fresh, not ended observation of the session); see "Verified drivers on live cards". |
+| `GET /live/{slug}` | `307` to `/drivers/{slug}/live` without a database read; identical for known and unknown slugs (no enumeration). |
 | `GET /sessions/{id}/live` (HTML shell) | Carries no session data (only the requested id); not gated so it needs no database. The page handles a 404 from the API. |
 
 ### Public fields
@@ -53,6 +54,30 @@ One module, `server/app/visibility.py`, defines the rule; every public read of s
   `{id, track_name, session_type, simulator_provider, started_at, status, weather}` instead of `SELECT s.*`;
   `strategy` omits `id` and `session_participant_id`.
 * Fuel / strategy: released race information inside the window (decision 4).
+* Live sessions (`/api/sessions/live`): `id, track_name, session_type, simulator_provider, started_at,
+  participant_count, verified_drivers`. `verified_drivers` (#70, additive) is a list of `{slug, display_name}` only.
+
+### Verified drivers on live cards (#70, MVP variant A1)
+
+Owner decision 2026-12-06: the home page may show the already public `{slug, display_name}` of a Stintara driver on
+the card of the live session that driver's agent currently observes. Nothing new is published: `/api/live` and Driver
+Live already expose the same driver-to-live-session mapping; the card only makes it easier to find. There is no
+per-driver opt-in yet (variant A2, a separate decision with a migration); a broader visibility and consent model is
+required before a public release.
+
+* Source: only the token-authenticated agent binding. A driver is listed while an **enabled** agent of that driver
+  holds a not ended observation of the session seen within 15 s and the driver is bound to exactly one participant of
+  it. Participant display names never produce a chip.
+* Fail-closed: a driver bound to two or more participants of one session (#63) is omitted; stale (> 15 s) or ended
+  observations and disabled agents remove the chip at the next poll. A session without a verified binding shows none.
+* One shared predicate (`VERIFIED_BINDING_SQL`) serves `/api/live`, Driver Live, the pre-race evidence and the cards,
+  so the rules cannot drift. `enabled` is now part of it everywhere: a disabled agent whose socket is still open no
+  longer keeps its driver visible in `/api/live` or Driver Live (previously `enabled` was checked only at connect).
+* Both public driver-to-session listings, `/api/live` and the cards, add the uniqueness rule (`PUBLIC_BINDING_SQL`):
+  an ambiguous driver is omitted from both (new for `/api/live`, which listed one row per bound participant). Driver
+  Live and the pre-race evidence keep following such a session with their unchanged ambiguity handling (no focus, no
+  evidence), so a driver's own view does not go offline for the rest of a session in which #63 occurred.
+* No history: only live sessions inside the 15 s window are concerned; completed sessions and SEC-002 are unchanged.
 
 ### Frontend
 

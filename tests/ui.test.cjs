@@ -2550,3 +2550,70 @@ test('stop_required does not claim a range shortfall for a manually planned stop
   d.plan_source = 'auto';
   assert.match(h.strategyWidget(d), /The range ends before the finish: stop no later than the latest resource-safe stop lap/);
 });
+
+// #70: verified Stintara drivers on live session cards. The data comes only from `verified_drivers`.
+const liveItem = (over={}) => ({id:'01938a7e-0000-7000-8000-000000000001', track_name:'Synthetic Ring', session_type:'Race',
+  simulator_provider:'lmu', started_at:'2026-12-06T10:00:00Z', participant_count:24, verified_drivers:[], ...over});
+const liveCards = async items => (await render('index.html', url => url.includes('recent-results') ? {items:[]} : items)).innerHTML;
+const chipLinks = html => [...html.matchAll(/<a class="chip" href="([^"]*)"/g)].map(m => m[1]);
+
+test('live card: no verified driver means no chip and never a participant name', async () => {
+  for (const verified_drivers of [[], undefined, null, 'x', [{}], [{slug:''}], [{slug:'..', display_name:'Dots'}]]) {
+    const html = await liveCards([liveItem({verified_drivers})]);
+    assert.doesNotMatch(html, /class="chip|class="drivers/, JSON.stringify(verified_drivers));
+    assert.match(html, /Synthetic Ring/);
+  }
+});
+
+test('live card: one, two and three verified drivers link to Driver Live, two chips then +N', async () => {
+  const d = n => ({slug:`driver-${n}`, display_name:`Driver ${n}`});
+  const one = await liveCards([liveItem({verified_drivers:[d(1)]})]);
+  assert.deepEqual(chipLinks(one), ['/drivers/driver-1/live']);
+  assert.match(one, /Driver 1<\/a>/);
+  const two = await liveCards([liveItem({verified_drivers:[d(1), d(2)]})]);
+  assert.deepEqual(chipLinks(two), ['/drivers/driver-1/live', '/drivers/driver-2/live']);
+  assert.doesNotMatch(two, /chip more/);
+  const three = await liveCards([liveItem({verified_drivers:[d(1), d(2), d(3)]})]);
+  assert.deepEqual(chipLinks(three), ['/drivers/driver-1/live', '/drivers/driver-2/live']);
+  assert.match(three, /<span class="chip more" title="Driver 3">\+1<\/span>/);
+});
+
+test('live card: driver names are escaped and slugs are URL-encoded inside the attribute', async () => {
+  const html = await liveCards([liveItem({verified_drivers:[
+    {slug:'a b/"><img src=x onerror=alert(1)>', display_name:'<script>alert(1)</script>'},
+    {slug:'x?y=1&z#f', display_name:'" onmouseover="alert(1)'},
+    {slug:'c', display_name:'c'}, {slug:'d', display_name:'<b>hidden</b>'}]})]);
+  assert.doesNotMatch(html, /<script>|<img|<b>|onmouseover="alert/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  const links = chipLinks(html);
+  assert.equal(links[0], '/drivers/a%20b%2F%22%3E%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E/live');
+  assert.equal(links[1], '/drivers/x%3Fy%3D1%26z%23f/live');
+  assert.match(html, /title="c, &lt;b&gt;hidden&lt;\/b&gt;">\+2/);
+});
+
+test('live card: type and track stay prominent, the session id is shortened, separate splits stay separate', async () => {
+  const html = await liveCards([
+    liveItem({id:'01938a7e-aaaa-7000-8000-000000000001', verified_drivers:[{slug:'one', display_name:'One'}]}),
+    liveItem({id:'01938a7e-bbbb-7000-8000-000000000002', verified_drivers:[{slug:'two', display_name:'Two'}]})]);
+  assert.match(html, /<span class="stype">Race<\/span>/);
+  assert.match(html, /Session 01938a7e…/);
+  const [first, second] = html.split('live-card').slice(1);
+  assert.match(first, /\/drivers\/one\/live/); assert.doesNotMatch(first, /\/drivers\/two\/live/);
+  assert.match(second, /\/drivers\/two\/live/); assert.doesNotMatch(second, /\/drivers\/one\/live/);
+  assert.match(first, /\/sessions\/01938a7e-aaaa-7000-8000-000000000001\/live/);
+});
+
+test('live card: a malformed driver entry is skipped alone and never breaks other chips or cards', async () => {
+  const good = {slug:'good', display_name:'Good Driver'};
+  const html = await liveCards([
+    liveItem({id:'card-1', verified_drivers:[{slug:'lone-\uD800', display_name:'Surrogate'}, {slug:'obj', display_name:{toString:null}},
+      {slug:42, display_name:'Number'}, {slug:'nil', display_name:null}, good]}),
+    liveItem({id:'card-2', track_name:'Second Track', verified_drivers:[good]})]);
+  assert.deepEqual(chipLinks(html), ['/drivers/good/live', '/drivers/good/live']);
+  assert.match(html, /Second Track/);
+  assert.doesNotMatch(html, /Surrogate|Number|Live session unavailable/);
+  // A card that cannot be rendered at all is replaced on its own; the other cards stay.
+  const broken = await liveCards([{id:{toString:null}}, liveItem({track_name:'Still Here'})]);
+  assert.match(broken, /Live session unavailable/);
+  assert.match(broken, /Still Here/);
+});
