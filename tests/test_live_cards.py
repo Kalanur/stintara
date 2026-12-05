@@ -144,6 +144,14 @@ async def test_ambiguous_double_binding_is_fail_closed(db):
     await observe(db, sid, twice)
     await observe(db, sid, once)
     assert chips((await cards())[str(sid)]) == ["once"]
+    # The public driver<->session listing applies the same fail-closed rule.
+    assert sorted(row["slug"] for row in (await get("/api/live")).json()) == ["once"]
+    # Driver Live keeps following the session (its own view must not go offline for the rest of a #63 session) but
+    # has no focus participant; the pre-race evidence stays empty. Both are the unchanged ambiguity handling.
+    live = (await get("/api/drivers/twice/live")).json()
+    assert live["live"] is True and live["session"]["id"] == str(sid) and live["focus"] is None
+    prerace = (await get("/api/drivers/twice/prerace")).json()
+    assert prerace["evidence"] is None and prerace["context"] is None
 
 
 # --- freshness, ended, disabled ----------------------------------------------------------------------------------
@@ -185,6 +193,7 @@ async def test_disabled_agent_removes_the_chip_everywhere(db):
     assert chips((await cards())[str(sid)]) == []
     assert [row for row in (await get("/api/live")).json() if row["slug"] == "disabled"] == []
     assert (await get("/api/drivers/disabled/live")).json()["live"] is False
+    assert (await get("/api/drivers/disabled/prerace")).json()["context"] is None
 
 
 async def test_enabled_second_agent_keeps_the_binding_when_one_agent_is_disabled(db):
@@ -228,8 +237,8 @@ async def test_card_allowlist_carries_only_public_driver_fields(db):
 
 
 async def test_cards_and_api_live_apply_the_same_binding_rule(db):
-    """Every (session, driver) pair of /api/live is on the cards and vice versa (no ambiguous binding here)."""
-    a, b, c, d, e = [await make_agent(db, name) for name in ("rule-a", "rule-b", "rule-c", "rule-d", "rule-e")]
+    """Every (session, driver) pair of /api/live is on the cards and vice versa, ambiguous bindings included."""
+    a, b, c, d, e, f = [await make_agent(db, name) for name in ("rule-a", "rule-b", "rule-c", "rule-d", "rule-e", "rule-f")]
     await bound_session(db, a, b)                            # converged, two drivers
     await bound_session(db, c, track="Other Track")
     stale = await live_session(db)                           # stale binding next to a fresh spectator
@@ -240,6 +249,8 @@ async def test_cards_and_api_live_apply_the_same_binding_rule(db):
     async with db.acquire() as conn:
         await conn.execute("UPDATE agents SET enabled=false WHERE id=$1", e["id"])
     await spectator(db, disabled, "rule-spectator-2")
+    ambiguous = await bound_session(db, f, track="Ambiguous Track")
+    await participant(db, ambiguous, 2, driver=f)               # #63: rule-f is bound twice in this session
     from_cards = {(sid, d["slug"]) for sid, card in (await cards()).items() for d in card["verified_drivers"]}
     from_live = {(row["session_id"], row["slug"]) for row in (await get("/api/live")).json()}
     assert from_cards == from_live

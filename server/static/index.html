@@ -50,11 +50,17 @@ async function refreshRecent() {
 // Verified Stintara drivers of a live session (#70). They come only from the server's verified agent binding
 // (verified_drivers), never from participant names; no data, no chip. Two chips fit one line, more collapse to +N.
 const MAX_CHIPS = 2;
+// A malformed entry is skipped on its own (never breaks the other chips or cards): slug and name must be strings and
+// the slug must be encodable and not a dot segment.
+function chipHref(slug) {
+  if (typeof slug !== 'string' || /^\.{0,2}$/.test(slug)) return null;
+  try { return `/drivers/${encodeURIComponent(slug)}/live`; } catch (error) { return null; }
+}
 function driverChips(list) {
-  const drivers = Array.isArray(list) ? list.filter(d => d && typeof d.slug === 'string' && !/^\.{0,2}$/.test(d.slug)) : [];
+  const drivers = (Array.isArray(list) ? list : []).filter(d => d && typeof d.display_name === 'string' && chipHref(d.slug));
   if (!drivers.length) return '';
   const shown = drivers.slice(0, MAX_CHIPS).map(d =>
-    `<a class="chip" href="/drivers/${esc(encodeURIComponent(d.slug))}/live" title="Driver Live: ${esc(d.display_name)}"><span aria-hidden="true">👤</span>${esc(d.display_name)}</a>`);
+    `<a class="chip" href="${esc(chipHref(d.slug))}" title="Driver Live: ${esc(d.display_name)}"><span aria-hidden="true">👤</span>${esc(d.display_name)}</a>`);
   const rest = drivers.slice(MAX_CHIPS);
   if (rest.length) shown.push(`<span class="chip more" title="${esc(rest.map(d => d.display_name).join(', '))}">+${rest.length}</span>`);
   return `<div class="drivers" aria-label="Verified Stintara drivers">${shown.join('')}</div>`;
@@ -69,13 +75,16 @@ function liveCard(x) {
       <p class="muted sid" title="Session ${esc(x.id)}">Session ${esc(shortId(x.id))}…</p>
       <p><a href="/sessions/${esc(encodeURIComponent(x.id))}/live">Watch full field →</a></p></div>`;
 }
+function safeLiveCard(x) {
+  try { return liveCard(x); } catch (error) { return '<div class="card muted">Live session unavailable.</div>'; }
+}
 let ticks = 0;
 async function refresh() {
   if (++ticks % 30 === 0) refreshRecent();
   const root = document.querySelector('#live');
   try {
     const data = await getJSON('/api/sessions/live');
-    root.innerHTML = data.length ? data.map(liveCard).join('')
+    root.innerHTML = data.length ? data.map(safeLiveCard).join('')
       : '<div class="card muted">No live sessions are currently receiving scoring.</div>';
   } catch (error) { root.textContent = error.message; }
   finally { setTimeout(refresh, 1000); }

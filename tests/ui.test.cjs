@@ -2602,3 +2602,18 @@ test('live card: type and track stay prominent, the session id is shortened, sep
   assert.match(second, /\/drivers\/two\/live/); assert.doesNotMatch(second, /\/drivers\/one\/live/);
   assert.match(first, /\/sessions\/01938a7e-aaaa-7000-8000-000000000001\/live/);
 });
+
+test('live card: a malformed driver entry is skipped alone and never breaks other chips or cards', async () => {
+  const good = {slug:'good', display_name:'Good Driver'};
+  const html = await liveCards([
+    liveItem({id:'card-1', verified_drivers:[{slug:'lone-\uD800', display_name:'Surrogate'}, {slug:'obj', display_name:{toString:null}},
+      {slug:42, display_name:'Number'}, {slug:'nil', display_name:null}, good]}),
+    liveItem({id:'card-2', track_name:'Second Track', verified_drivers:[good]})]);
+  assert.deepEqual(chipLinks(html), ['/drivers/good/live', '/drivers/good/live']);
+  assert.match(html, /Second Track/);
+  assert.doesNotMatch(html, /Surrogate|Number|Live session unavailable/);
+  // A card that cannot be rendered at all is replaced on its own; the other cards stay.
+  const broken = await liveCards([{id:{toString:null}}, liveItem({track_name:'Still Here'})]);
+  assert.match(broken, /Live session unavailable/);
+  assert.match(broken, /Still Here/);
+});

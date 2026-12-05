@@ -70,9 +70,13 @@ required before a public release.
   it. Participant display names never produce a chip.
 * Fail-closed: a driver bound to two or more participants of one session (#63) is omitted; stale (> 15 s) or ended
   observations and disabled agents remove the chip at the next poll. A session without a verified binding shows none.
-* One shared predicate serves `/api/live`, Driver Live, the pre-race evidence and the cards, so the rules cannot
-  drift. `enabled` is now part of it everywhere: a disabled agent whose socket is still open no longer keeps its
-  driver visible in `/api/live` or Driver Live (previously `enabled` was checked only at connect).
+* One shared predicate (`VERIFIED_BINDING_SQL`) serves `/api/live`, Driver Live, the pre-race evidence and the cards,
+  so the rules cannot drift. `enabled` is now part of it everywhere: a disabled agent whose socket is still open no
+  longer keeps its driver visible in `/api/live` or Driver Live (previously `enabled` was checked only at connect).
+* Both public driver-to-session listings, `/api/live` and the cards, add the uniqueness rule (`PUBLIC_BINDING_SQL`):
+  an ambiguous driver is omitted from both (new for `/api/live`, which listed one row per bound participant). Driver
+  Live and the pre-race evidence keep following such a session with their unchanged ambiguity handling (no focus, no
+  evidence), so a driver's own view does not go offline for the rest of a session in which #63 occurred.
 * No history: only live sessions inside the 15 s window are concerned; completed sessions and SEC-002 are unchanged.
 
 ### Frontend

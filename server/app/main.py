@@ -376,6 +376,13 @@ LIVE_FRESHNESS_SQL = "o.ended_at IS NULL AND o.last_seen_at > now() - interval '
 VERIFIED_BINDING_SQL = f"""s.status='live' AND EXISTS (
     SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
     WHERE o.session_id=s.id AND a.driver_id=sp.driver_id AND a.enabled AND {LIVE_FRESHNESS_SQL})"""
+# Public driver<->session listings (/api/live and the live cards) additionally require the binding to be unambiguous:
+# a driver bound to more than one participant of the session (#63, e.g. a stale player_vehicle_id) is not listed at
+# all (fail-closed, the same rule as store_lap_snapshots' `mapped == 1`). Driver Live and the pre-race evidence keep
+# following such a session and handle the ambiguity themselves (no focus, no evidence), so the driver's own view does
+# not go offline for the rest of a session in which #63 occurred.
+PUBLIC_BINDING_SQL = f"""{VERIFIED_BINDING_SQL} AND (
+    SELECT count(*) FROM session_participants same WHERE same.session_id=s.id AND same.driver_id=sp.driver_id) = 1"""
 
 
 async def get_live_rows(slug: str | None = None) -> list[dict[str, Any]]:
@@ -388,7 +395,7 @@ async def get_live_rows(slug: str | None = None) -> list[dict[str, Any]]:
           FROM sessions s
           JOIN session_participants sp ON sp.session_id=s.id
           JOIN drivers d ON d.id=sp.driver_id
-         WHERE {VERIFIED_BINDING_SQL}
+         WHERE {PUBLIC_BINDING_SQL}
     """
     args: list[Any] = []
     if slug is not None:
@@ -429,14 +436,12 @@ SESSION_LIVE_SQL = f"""s.status='live' AND EXISTS (
     SELECT 1 FROM session_observations o WHERE o.session_id=s.id AND {LIVE_FRESHNESS_SQL})"""
 
 
-# Per live session: the drivers verified by VERIFIED_BINDING_SQL, one entry per driver, ordered by slug. A driver
-# bound to more than one participant of the session (#63: ambiguous binding) is left out (fail-closed, the same
-# rule as store_lap_snapshots' `mapped == 1`). Only the public driver fields leave the database.
+# Per live session: the drivers of PUBLIC_BINDING_SQL (the same rows /api/live lists), ordered by slug. Being
+# unambiguous, each driver has exactly one row per session; only the public driver fields leave the database.
 LIVE_CARD_DRIVERS_SQL = f"""
-    SELECT json_agg(json_build_object('slug', v.slug, 'display_name', v.display_name) ORDER BY v.slug)
-    FROM (SELECT d.slug, d.display_name FROM session_participants sp JOIN drivers d ON d.id=sp.driver_id
-          WHERE sp.session_id=s.id AND {VERIFIED_BINDING_SQL}
-          GROUP BY d.id, d.slug, d.display_name HAVING count(*) = 1) v"""
+    SELECT json_agg(json_build_object('slug', d.slug, 'display_name', d.display_name) ORDER BY d.slug)
+    FROM session_participants sp JOIN drivers d ON d.id=sp.driver_id
+    WHERE sp.session_id=s.id AND {PUBLIC_BINDING_SQL}"""
 
 
 @app.get("/api/sessions/live")
