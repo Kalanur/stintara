@@ -226,3 +226,16 @@ Steam-ID-shaped values.
 | A11 | No artificial laps after an individual finish | Synthetic PASS (`post_finish_lap_counter`); real post-finish movement on MAPC: UNVERIFIED |
 | A12 | No false crossings across restarts | Synthetic PASS |
 | A13 | Automated privacy check | PASS (`verify`, tests) |
+
+## Design requirements for a later productive agent integration
+
+The probe's privacy gate is a defence in depth for an internal, local, offline diagnostic tool. It is regex-based and
+therefore a blocklist; repeated independent reviews kept finding new bypass shapes for free-form vendor text. A
+productive agent integration must not inherit that approach as its only protection:
+
+- Free-form vendor text is discarded or pseudonymised by default.
+- Semantically defined fields (enums, class identifiers, numeric telemetry) are admitted through an explicit allowlist.
+- Privacy must not depend solely on pattern matching of strings.
+- Capture verification should validate against a strict schema instead of accumulating special cases.
+
+These are recorded as accepted future architecture improvements and are intentionally not part of NAR-002.
