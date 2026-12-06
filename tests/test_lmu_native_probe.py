@@ -1147,8 +1147,7 @@ def test_path_detection_does_not_depend_on_a_delimiter_whitelist():
     for text in (f"note{tick}{slash}srv{slash}private{slash}capture{tick}", f"x→{slash}srv{slash}private{slash}y",
                  f"a {slash}srv{slash}p{slash}q", f"[{back}Users{back}Synthetic{back}capture]", f"~{slash}srv{slash}x{slash}"):
         assert looks_private(text), text
-        if " " not in text:  # decoding strips the no-break space, leaving a relative-looking fragment
-            assert decode.text(text.encode()) == "[redacted]"
+        assert decode.text(text.encode()) == "[redacted]"
     for benign in ("AM/PRO/GT3", "Hypercar / LMGT3", "Team 7 (A/B)", "v1.2/3", "LMP2-Elite/Pro"):
         assert not looks_private(benign), benign
 
@@ -1186,3 +1185,13 @@ def test_current_player_state_drops_to_unavailable_when_telemetry_is_unusable():
     assert state(e, 7.0) == "driving"
     e.break_continuity(8.0, "test")
     assert state(e, 8.0) == "telemetry_unavailable"
+
+
+def test_discarded_characters_and_embedded_steam_ids_do_not_hide_private_values():
+    slash, back = chr(47), chr(92)
+    steam = "7656119" + "0000012345"
+    for text in (f"note {slash}srv{slash}private{slash}capture", f"x	{back}Users{back}Synthetic{back}capture",
+                 f"Team_{steam}", f"ID{steam}", f"{steam}x"):
+        assert decode.text(text.encode()) == "[redacted]", text
+        assert scan_record({"v": text}), text
+    assert decode.text(("Car " + steam + "0").encode()) == "Car " + steam + "0"  # 18 digits: not a Steam ID

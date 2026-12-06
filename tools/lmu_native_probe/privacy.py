@@ -24,7 +24,7 @@ _PATTERNS = (
     ("posix_home", re.compile(r"/(?:Users|home)/[^/\s]+")),
     ("posix_absolute_path", re.compile(r"(?<![\w.\-])/[^/\n]*/")),  # also paths that contain spaces
     ("rooted_single_component", re.compile(r"(?<![\w.\-])[/\\][^\s/\\]")),
-    ("steam_id", re.compile(r"\b7656119\d{10}\b")),
+    ("steam_id", re.compile(r"(?<!\d)7656119\d{10}(?!\d)")),
 )
 _IPV6_CANDIDATE = re.compile(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*")
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")

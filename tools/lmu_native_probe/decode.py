@@ -54,8 +54,10 @@ def text(raw, limit=64, redact=True):
     raw = bytes(raw[:limit]).split(b"\0", 1)[0]
     decoded = raw.decode("utf-8", "replace")
     cleaned = "".join(ch for ch in decoded if ch.isprintable())
+    spaced = "".join(ch if ch.isprintable() else " " for ch in decoded)  # discarded characters may have been separators
     # Free-form vendor text can be set by other players or mods: never persist a path or address-shaped string.
-    return "[redacted]" if redact and looks_private(cleaned) else cleaned
+    private = redact and (looks_private(cleaned) or looks_private(spaced) or looks_private(decoded))
+    return "[redacted]" if private else cleaned
 
 
 def raw_key(pseudo, kind, raw, limit=64):
