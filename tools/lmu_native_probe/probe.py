@@ -83,6 +83,7 @@ class Engine:
         self._vehicles = []
         self._last_scoring_et_bits = None
         self._last_player_elapsed = None
+        self.current_player_state = "telemetry_unavailable"
         return records
 
     # ---- main entry -----------------------------------------------------------------------------------------------
@@ -117,6 +118,7 @@ class Engine:
             records.extend(self._telemetry(data, now))
         else:
             self.rejections["telemetry_witness"] += 1
+            self.current_player_state = "telemetry_unavailable"
             self.crossing.reset()
             self._last_player_elapsed = None
         return records
@@ -179,6 +181,7 @@ class Engine:
         if reasons:
             self.rejections.update(reasons)
             self._player = None
+            self.current_player_state = "telemetry_unavailable"
             self.crossing.reset()
             return [self._record("frame_rejected", now, source="telemetry", reasons=reasons)]
         ids = decode.telemetry_ids(data, header["active_vehicles"])
@@ -221,6 +224,7 @@ class Engine:
                 self.rejections["telemetry_clock_implausible"] += 1
                 self.crossing.reset()
                 self._player = None
+                self.current_player_state = "telemetry_unavailable"
                 records.append(self._record("frame_rejected", now, source="telemetry",
                                             reasons=["telemetry_clock_implausible"]))
             elif elapsed != self._last_player_elapsed:

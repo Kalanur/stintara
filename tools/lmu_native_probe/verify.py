@@ -117,7 +117,7 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _reconcile(manifest, decoded, seq_decoded):
+def _reconcile(manifest, decoded, seq_decoded, max_seq):
     """Run-level accounting of a completed run against what the capture files really contain."""
     written, submitted = _count(manifest.get("records_written")), _count(manifest.get("records_submitted"))
     drops = manifest.get("drops_total")
@@ -126,7 +126,7 @@ def _reconcile(manifest, decoded, seq_decoded):
     problems = []
     if written != decoded:
         problems.append("records_written_mismatch")
-    if submitted < seq_decoded or submitted - seq_decoded > drops:
+    if submitted < max(seq_decoded, max_seq) or submitted - seq_decoded > drops:
         problems.append("records_submitted_unreconciled")  # every unwritten sequence number must be a counted drop
     return problems
 
@@ -144,7 +144,7 @@ def verify_directory(directory):
         if manifest.get("status") == "running":
             run["status"] = "unclean_abort"  # the process ended without finalising the manifest
         prev_seq = 0
-        decoded = seq_decoded = 0
+        decoded = seq_decoded = max_seq = 0
         for entry in manifest.get("files", []):
             name = entry.get("name")
             if not _plain_capture_name(name):  # never follow absolute, UNC, drive-qualified or nested names
@@ -176,10 +176,11 @@ def verify_directory(directory):
             prev_seq = result.get("last_seq") or prev_seq
             decoded += result.get("records", 0)
             seq_decoded += result.get("seq_records", 0)
+            max_seq = max(max_seq, result.get("last_seq") or 0)
             run["ok"] = run["ok"] and result["ok"]
             run["files"].append(result)
         if manifest.get("status") == "complete":
-            problems = _reconcile(manifest, decoded, seq_decoded)
+            problems = _reconcile(manifest, decoded, seq_decoded, max_seq)
             if problems:
                 run["ok"] = False
                 run["problems"] = problems

@@ -1139,3 +1139,50 @@ def test_packaged_verify_hint_uses_the_powershell_relative_form(monkeypatch, tmp
     assert cli.main(["run", "--min-free-mb", "0"], out=lines.append) == 0
     expected = "[probe] verify with: " + chr(46) + chr(92) + "StintaraLmuNativeProbe.exe verify"
     assert any(line.startswith(expected) for line in lines)
+
+
+def test_path_detection_does_not_depend_on_a_delimiter_whitelist():
+    from tools.lmu_native_probe.privacy import looks_private
+    slash, tick, back = chr(47), chr(96), chr(92)
+    for text in (f"note{tick}{slash}srv{slash}private{slash}capture{tick}", f"x→{slash}srv{slash}private{slash}y",
+                 f"a {slash}srv{slash}p{slash}q", f"[{back}Users{back}Synthetic{back}capture]", f"~{slash}srv{slash}x{slash}"):
+        assert looks_private(text), text
+        if " " not in text:  # decoding strips the no-break space, leaving a relative-looking fragment
+            assert decode.text(text.encode()) == "[redacted]"
+    for benign in ("AM/PRO/GT3", "Hypercar / LMGT3", "Team 7 (A/B)", "v1.2/3", "LMP2-Elite/Pro"):
+        assert not looks_private(benign), benign
+
+
+def test_verify_rejects_submitted_below_highest_sequence(capture_dir):
+    w = make_writer(capture_dir)
+    w.start()
+    w.submit(record(1))
+    w.submit({"type": "event", "kind": "bad", "value": math.inf})  # counted drop: seq 2 never persists
+    w.submit(record(3))
+    assert w.close() == "complete"
+    (manifest_path,) = capture_dir.glob("*.manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    assert verify_directory(capture_dir)["directory_ok"]
+    assert manifest["records_submitted"] == 3 and manifest["drops_total"] == 1
+    manifest_path.write_text(json.dumps(dict(manifest, records_submitted=2)))  # below the highest persisted seq
+    report = verify_directory(capture_dir)
+    assert not report["directory_ok"] and "records_submitted_unreconciled" in report["runs"][0]["problems"]
+
+
+def state(engine, now):
+    return engine.health(now, {}, "open")["player_state"]
+
+
+def test_current_player_state_drops_to_unavailable_when_telemetry_is_unusable():
+    w = World()
+    e = Engine(pseudo())
+    drive(w, e, 15)
+    assert state(e, 5.0) == "driving"
+    w.obj.telemetry.playerHasVehicle = 255
+    drive(w, e, 3, start=1.0)
+    assert state(e, 6.0) == "telemetry_unavailable"
+    w.obj.telemetry.playerHasVehicle = 1
+    drive(w, e, 15, start=2.0)
+    assert state(e, 7.0) == "driving"
+    e.break_continuity(8.0, "test")
+    assert state(e, 8.0) == "telemetry_unavailable"

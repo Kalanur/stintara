@@ -19,11 +19,11 @@ FORBIDDEN_KEYS = frozenset({
 })
 _PATTERNS = (
     ("windows_path", re.compile(r"(?i)\b[a-z]:[\\/]")),
-    ("rooted_windows_path", re.compile(r"(?:^|[\s\"'=(:,;\[{<|])\\[^\\\s]+\\")),
+    ("rooted_windows_path", re.compile(r"(?<![\w.\-])\\[^\\\s]+\\")),
     ("unc_path", re.compile(r"\\\\[^\\\s]+\\")),
     ("posix_home", re.compile(r"/(?:Users|home)/[^/\s]+")),
-    ("posix_absolute_path", re.compile(r"(?:^|[\s\"'=(:,;\[{<|])/[^/\n]*/")),  # also paths that contain spaces
-    ("rooted_single_component", re.compile(r"(?:^|[\s\"'=(:,;\[{<|])[/\\][^\s/\\]")),
+    ("posix_absolute_path", re.compile(r"(?<![\w.\-])/[^/\n]*/")),  # also paths that contain spaces
+    ("rooted_single_component", re.compile(r"(?<![\w.\-])[/\\][^\s/\\]")),
     ("steam_id", re.compile(r"\b7656119\d{10}\b")),
 )
 _IPV6_CANDIDATE = re.compile(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*")
