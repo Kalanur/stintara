@@ -34,7 +34,7 @@ def _read_lines(path, tolerant=False):
 def verify_file(path, expected=None, tolerant=False, prev_seq=0):
     """Decode one capture file and cross-check it against its sidecar/manifest entry and its own footer."""
     result = {"name": path.name, "ok": True, "problems": [], "records": 0, "privacy_findings": [],
-              "first_seq": None, "last_seq": prev_seq}
+              "first_seq": None, "last_seq": prev_seq, "seq_records": 0}
 
     def problem(text):
         result["ok"] = False
@@ -62,6 +62,7 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
             footer = record if kind == "footer" else footer
             seq = record.get("seq")
             if seq is not None:
+                result["seq_records"] += 1
                 if seq <= last_seq:
                     problem("seq_not_increasing")  # also catches a restart of the numbering in a later file
                 last_seq = seq
@@ -112,6 +113,24 @@ def _load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _reconcile(manifest, decoded, seq_decoded):
+    """Run-level accounting of a completed run against what the capture files really contain."""
+    written, submitted = _count(manifest.get("records_written")), _count(manifest.get("records_submitted"))
+    drops = manifest.get("drops_total")
+    if written is None or submitted is None or _count(drops) is None:
+        return ["accounting_fields_invalid"]
+    problems = []
+    if written != decoded:
+        problems.append("records_written_mismatch")
+    if submitted < seq_decoded or submitted - seq_decoded > drops:
+        problems.append("records_submitted_unreconciled")  # every unwritten sequence number must be a counted drop
+    return problems
+
+
 def verify_directory(directory):
     directory = Path(directory)
     report = {"directory_ok": True, "runs": [], "orphans": []}
@@ -125,6 +144,7 @@ def verify_directory(directory):
         if manifest.get("status") == "running":
             run["status"] = "unclean_abort"  # the process ended without finalising the manifest
         prev_seq = 0
+        decoded = seq_decoded = 0
         for entry in manifest.get("files", []):
             name = entry.get("name")
             if not _plain_capture_name(name):  # never follow absolute, UNC, drive-qualified or nested names
@@ -154,8 +174,15 @@ def verify_directory(directory):
                             result["ok"] = False
                             result["problems"].append(f"sidecar_manifest_mismatch:{key}")
             prev_seq = result.get("last_seq") or prev_seq
+            decoded += result.get("records", 0)
+            seq_decoded += result.get("seq_records", 0)
             run["ok"] = run["ok"] and result["ok"]
             run["files"].append(result)
+        if manifest.get("status") == "complete":
+            problems = _reconcile(manifest, decoded, seq_decoded)
+            if problems:
+                run["ok"] = False
+                run["problems"] = problems
         listed.add(manifest_path.name)
         report["runs"].append(run)
     for path in sorted(directory.iterdir()) if directory.exists() else []:

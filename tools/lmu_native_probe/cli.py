@@ -129,7 +129,7 @@ def cmd_run(args, out=print):
             signal.signal(getattr(signal, name), handler)
         final = writer.close(status, reason)
     out(f"[probe] stopped: status={final} reason={writer.failure or reason}")
-    tool = "StintaraLmuNativeProbe.exe" if getattr(sys, "frozen", False) else "python -m tools.lmu_native_probe"
+    tool = r".\StintaraLmuNativeProbe.exe" if getattr(sys, "frozen", False) else "python -m tools.lmu_native_probe"
     out(f"[probe] verify with: {tool} verify" + ("" if args.out is None else f' "{args.out}"'))
     return 0 if final == "complete" else 1
 

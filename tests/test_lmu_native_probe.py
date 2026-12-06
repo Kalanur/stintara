@@ -1072,3 +1072,70 @@ def test_finish_evidence_from_a_negative_counter_row_is_kept():
     t.update([car(laps=10)], 1.4)
     ev = t.update([car(laps=11)], 1.6)
     assert laps_of(ev) == [] and laps_of(ev, "post_finish_lap_counter")
+
+
+def test_bracketed_and_angle_delimited_paths_are_caught():
+    from tools.lmu_native_probe.privacy import looks_private
+    slash, back = chr(47), chr(92)
+    for text in (f"note[{slash}srv{slash}private{slash}capture]", f"note[{back}Users{back}Synthetic{back}capture]",
+                 f"x{{{slash}srv{slash}private}}", f"<{slash}srv{slash}private>", f"a|{slash}srv{slash}private{slash}b"):
+        assert looks_private(text), text
+        assert scan_record({"v": text})
+        assert decode.text(text.encode()) == "[redacted]"
+    assert not looks_private("Team [PRO/AM] #7") and not looks_private("Hypercar [ LMGT3 ]")
+
+
+def _complete_run(capture_dir, count=5):
+    w = make_writer(capture_dir)
+    w.start()
+    for i in range(count):
+        w.submit(record(i))
+    assert w.close() == "complete"
+    (manifest_path,) = capture_dir.glob("*.manifest.json")
+    return manifest_path, json.loads(manifest_path.read_text())
+
+
+def test_verify_reconciles_run_level_accounting(capture_dir):
+    manifest_path, manifest = _complete_run(capture_dir)
+    assert verify_directory(capture_dir)["directory_ok"]
+    inflated = dict(manifest, records_written=manifest["records_written"] + 100,
+                    records_submitted=manifest["records_submitted"] + 100)
+    manifest_path.write_text(json.dumps(inflated))
+    report = verify_directory(capture_dir)
+    assert not report["directory_ok"] and "records_written_mismatch" in report["runs"][0]["problems"]
+    manifest_path.write_text(json.dumps(dict(manifest, records_submitted=manifest["records_submitted"] + 3)))
+    report = verify_directory(capture_dir)
+    assert not report["directory_ok"] and "records_submitted_unreconciled" in report["runs"][0]["problems"]
+    manifest_path.write_text(json.dumps(dict(manifest, records_written="many")))
+    assert "accounting_fields_invalid" in verify_directory(capture_dir)["runs"][0]["problems"]
+    manifest_path.write_text(json.dumps(dict(manifest, files=[], records_written=0)))
+    assert not verify_directory(capture_dir)["directory_ok"]
+
+
+def test_verify_accounts_for_counted_drops(capture_dir):
+    w = make_writer(capture_dir)
+    w.start()
+    w.submit(record(1))
+    w.submit({"type": "event", "kind": "bad", "value": math.inf})
+    w.submit(record(2))
+    assert w.close() == "complete"
+    assert verify_directory(capture_dir)["directory_ok"]
+
+
+def test_status_line_reports_the_current_player_state():
+    from tools.lmu_native_probe.probe import status_line
+    health = {"mapping": "open", "game_version": None, "gen": 1, "seg": 0, "stats": {}, "witness_retry_rate": 0.0,
+              "player_states": {"driving": 5000, "no_vehicle": 1}, "player_state": "no_vehicle",
+              "writer": {"drops_total": 0, "bytes_compressed": 0, "write_rate_bytes_per_s": 0.0}}
+    assert "player=no_vehicle" in status_line(health)
+    assert "player=-" in status_line(dict(health, player_state=None))
+
+
+def test_packaged_verify_hint_uses_the_powershell_relative_form(monkeypatch, tmp_path):
+    lines = []
+    monkeypatch.setattr(cli.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(cli, "private_root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "run", lambda *a, **k: "operator_stop")
+    assert cli.main(["run", "--min-free-mb", "0"], out=lines.append) == 0
+    expected = "[probe] verify with: " + chr(46) + chr(92) + "StintaraLmuNativeProbe.exe verify"
+    assert any(line.startswith(expected) for line in lines)

@@ -42,6 +42,7 @@ class Engine:
         self.crossing = PlayerCrossing(max_bracket_s=max_bracket_s)
         self.stats = Counter()
         self.player_states = Counter()
+        self.current_player_state = None
         self.rejections = Counter()
         self.game_version = None
         self._events_raw = None
@@ -193,6 +194,7 @@ class Engine:
         player = resolve_player(header, ids, self._vehicles) if self._vehicles else {
             "state": "telemetry_unavailable", "vehicle_id": None, "reason": "no_valid_scoring_frame"}
         self.player_states[player["state"]] += 1
+        self.current_player_state = player["state"]
         player_identity = None
         if player["state"] in ("driving", "not_in_control"):
             player_identity = next((_identity(v) for v in self._vehicles if v["id"] == player["vehicle_id"]), None)
@@ -258,7 +260,7 @@ class Engine:
             scoring_inconsistent_rate=self.stats["scoring_inconsistent"] / snapshots,
             telemetry_inconsistent_rate=self.stats["telemetry_inconsistent"] / snapshots,
             rejections=dict(self.rejections), player_states=dict(self.player_states),
-            association=dict(self.association), writer=writer_stats)
+            player_state=self.current_player_state, association=dict(self.association), writer=writer_stats)
 
 
 def capture_header(run_id, args_summary):
@@ -360,7 +362,7 @@ def run(open_source, writer, engine, stop, rate_hz=50.0, stale_s=10.0, reopen_s=
 def status_line(health):
     w = health["writer"]
     stats = health["stats"]
-    player = max(health["player_states"], key=health["player_states"].get) if health["player_states"] else "-"
+    player = health.get("player_state") or "-"
     return (f"[probe] mapping={health['mapping']} game_version={health['game_version']} gen={health['gen']} "
             f"seg={health['seg']} player={player} scoring={stats.get('scoring_frames', 0)} "
             f"telemetry={stats.get('telemetry_player_frames', 0)} retry_rate={health['witness_retry_rate']:.4f} "
