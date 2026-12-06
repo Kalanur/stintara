@@ -24,10 +24,10 @@ _PATTERNS = (
     ("posix_home", re.compile(r"/(?:Users|home)/[^/\s]+")),
     ("posix_absolute_path", re.compile(r"(?<![\w.\-])/[^/\n]*/")),  # also paths that contain spaces
     ("rooted_single_component", re.compile(r"(?<![\w.\-])[/\\][^\s/\\]")),
-    ("steam_id", re.compile(r"(?<!\d)7656119\d{10}(?!\d)")),
+    ("steam_id", re.compile(r"(?<!\d)(?:7656119\d{10}|7656120[0-2]\d{9})(?!\d)")),
 )
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)")  # letters and underscores may touch an address
-_STEAM_RANGE = (76561190000000000, 76561200000000000)
+_STEAM_RANGE = (76561190000000000, 76561203000000000)  # individual SteamID64s end at 76561202255233023
 
 
 class Pseudonymizer:

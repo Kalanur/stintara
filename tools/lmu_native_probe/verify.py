@@ -12,6 +12,7 @@ MAX_FINDINGS = 50
 _TRUNCATED = object()  # unique marker: no decoded JSON value can ever equal it
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _UNSEQUENCED = ("header", "footer")
+_STATUSES = ("running", "complete", "aborted", "failed")
 
 
 def _strict_object(pairs):
@@ -56,6 +57,9 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
         if text not in result["problems"]:
             result["problems"].append(text)
 
+    if expected is not None and not isinstance(expected, dict):
+        problem("expected_metadata_invalid")
+        expected = None
     if expected is not None and not tolerant:
         digest = expected.get("sha256")
         if not isinstance(digest, str) or not _SHA256_HEX.fullmatch(digest):
@@ -157,17 +161,23 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _reconcile(manifest, decoded, seq_decoded, max_seq):
+def _reconcile(manifest, decoded, seq_decoded, max_seq, file_count):
     """Run-level accounting of a completed run against what the capture files really contain."""
     written, submitted = _count(manifest.get("records_written")), _count(manifest.get("records_submitted"))
     drops = manifest.get("drops_total")
     if written is None or submitted is None or _count(drops) is None:
         return ["accounting_fields_invalid"]
     problems = []
+    per_type = manifest.get("drops")
+    if not isinstance(per_type, dict) or any(_count(v) is None for v in per_type.values()) \
+            or sum(per_type.values()) != drops:
+        problems.append("drops_inconsistent")
     if written != decoded:
         problems.append("records_written_mismatch")
     if submitted < max(seq_decoded, max_seq) or submitted - seq_decoded > drops:
         problems.append("records_submitted_unreconciled")  # every unwritten sequence number must be a counted drop
+    if drops - max(0, submitted - seq_decoded) > 2 * (file_count + 1):
+        problems.append("drops_exceed_unwritten_records")  # only headers/footers can be dropped without a sequence
     return problems
 
 
@@ -178,14 +188,14 @@ def verify_directory(directory):
     for manifest_path in sorted(directory.glob("*.manifest.json")):
         try:
             manifest = _load(manifest_path)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             manifest = None
         if not isinstance(manifest, dict):
             report["runs"].append({"run_id": None, "status": None, "ok": False, "files": [],
                                    "problem": "manifest_unreadable_or_not_an_object"})
             listed.add(manifest_path.name)
             continue
-        run = {"run_id": manifest.get("run_id"), "status": manifest.get("status"), "ok": True, "files": []}
+        run = {"run_id": manifest.get("run_id"), "status": manifest.get("status") if isinstance(manifest.get("status"), str) else None, "ok": True, "files": []}
         if manifest.get("format") != FORMAT or manifest.get("format_version") != FORMAT_VERSION:
             run["ok"] = False
             run["problem"] = "unknown_format"
@@ -231,7 +241,7 @@ def verify_directory(directory):
                     listed.add(sidecar.name)
                     try:
                         meta = _load(sidecar)
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):
                         meta = {"unreadable": True}
                         result["ok"] = False
                         result["problems"].append("sidecar_unreadable")
@@ -255,8 +265,11 @@ def verify_directory(directory):
             max_seq = max(max_seq, result.get("last_seq") or 0)
             run["ok"] = run["ok"] and result["ok"]
             run["files"].append(result)
+        if manifest.get("status") not in _STATUSES:
+            run["ok"] = False
+            run["problems"] = run.get("problems", []) + ["status_invalid"]
         if manifest.get("status") == "complete":
-            problems = _reconcile(manifest, decoded, seq_decoded, max_seq)
+            problems = _reconcile(manifest, decoded, seq_decoded, max_seq, len(entries))
             if problems:
                 run["ok"] = False
                 run["problems"] = run.get("problems", []) + problems
@@ -268,7 +281,7 @@ def verify_directory(directory):
         if path.name.endswith(".meta.json"):  # an unlisted sidecar is still scanned like any other metadata
             try:
                 leaks = _metadata_findings(_load(path))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 leaks = ["unreadable"]
             report["orphans"].append({"name": path.name, "status": "unlisted_sidecar", "ok": not leaks,
                                       "problems": ["privacy_findings_in_sidecar"] if leaks else [],

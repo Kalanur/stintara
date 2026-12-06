@@ -1326,3 +1326,30 @@ def test_verify_directory_reports_malformed_manifests_without_raising(capture_di
             meta.pop(removed, None)
             sidecar.write_text(json.dumps(meta))
         assert not verify_directory(capture_dir)["directory_ok"]
+
+
+def test_steam_id_range_covers_the_whole_individual_range():
+    from tools.lmu_native_probe.privacy import looks_private
+    for steam in ("76561190000000000", "76561197960265728", "76561202255233023"):
+        assert looks_private(f"Name {steam}") and scan_record({"v": steam}) and scan_record({"v": int(steam)}), steam
+    assert not looks_private("Car 76561203000000000") and not looks_private("12345678901234567")
+
+
+def test_verifier_rejects_invalid_status_and_inconsistent_drops_and_deep_nesting(capture_dir):
+    from tools.lmu_native_probe.verify import verify_file
+    _plain_run(capture_dir)
+    (manifest_path,) = capture_dir.glob("*.manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    assert verify_directory(capture_dir)["directory_ok"]
+    for bad in (dict(manifest, status=None), dict(manifest, status=[]), dict(manifest, status="done"),
+                dict(manifest, drops_total=999), dict(manifest, drops={"event": 5}),
+                dict(manifest, drops={"event": -1}, drops_total=-1)):
+        manifest_path.write_text(json.dumps(bad))
+        assert not verify_directory(capture_dir)["directory_ok"], bad
+    manifest_path.write_text("[" * 5000 + "]" * 5000)
+    assert not verify_directory(capture_dir)["directory_ok"]
+    manifest_path.write_text(json.dumps(manifest))
+    (sidecar,) = list(capture_dir.glob("*.meta.json"))[:1]
+    sidecar.write_text("[" * 5000 + "]" * 5000)
+    assert not verify_directory(capture_dir)["directory_ok"]
+    assert not verify_file(next(capture_dir.glob("*.jsonl.gz")), expected=[])["ok"]
