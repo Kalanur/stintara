@@ -150,7 +150,7 @@ function focusStrip(d, me) {
     <div class="card"><div class="label">Position</div><div class="big">${int(f.position, 1) === null ? '—' : 'P' + f.position}</div><div class="small">Gap ${esc(gapText(f))}</div></div>
     <div class="card"><div class="label">Interval</div><div class="big">${esc(intervalText(f))}</div><div class="small">${esc(intervalNote(f))}</div></div>
     <div class="card"><div class="label">Lap</div><div class="big">${lapNo === null ? '—' : lapNo}</div><div class="small">${done === null ? '—' : done} completed</div></div>
-    <div class="card"><div class="label">Last lap</div><div class="big">${fmt(f.last_lap_time)}</div><div class="small">${lastNo === null ? '—' : 'L' + lastNo}</div></div>
+    <div class="card"><div class="label">Last lap</div><div class="big">${fmt(f.last_lap_time)}</div><div class="small">${lastNo === null ? '—' : 'L' + lastNo}${f.last_lap_status === 'invalid' && !Number.isFinite(f.last_lap_time) ? ' · no valid time' : ''}</div></div>
     <div class="card"><div class="label">Best lap</div><div class="big">${fmt(f.best_lap_time)}</div><div class="small">&nbsp;</div></div>
     <div class="card" aria-label="Last timed lap sectors"><div class="label">Last timed lap sectors${int(last.lap_number, 1) === null ? '' : ` · lap ${last.lap_number}`}</div><div class="sectors">${sectors}</div></div></section>`;
 }

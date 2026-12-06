@@ -105,8 +105,8 @@ async def test_api_sectors_latest_lap_gap_clock_and_raw_data_unchanged(db):
         pid = await conn.fetchval("SELECT id FROM session_participants WHERE session_id=$1 AND local_vehicle_id=7", sid)
         await conn.execute("UPDATE sessions SET session_laps=20,session_laps_confirmed=true WHERE id=$1", sid)
         for lap, s1, s2, s3 in ((2, 31, 32, None), (1, 25, 26, 27)):
-            await conn.execute("""INSERT INTO laps(id,session_participant_id,lap_number,sector1,sector2,sector3)
-                VALUES($1,$2,$3,$4,$5,$6)""", uuid7(), pid, lap, s1, s2, s3)
+            await conn.execute("""INSERT INTO laps(id,session_participant_id,lap_number,sector1,sector2,sector3,lap_time_status)
+                VALUES($1,$2,$3,$4,$5,$6,'unknown')""", uuid7(), pid, lap, s1, s2, s3)
         before = await conn.fetch("SELECT * FROM laps ORDER BY id")
     data = await main.api_session_live(sid)
     p = next(p for p in data["participants"] if p["id"] == pid)

@@ -181,8 +181,8 @@ async def test_last_pit_lap_is_the_first_stored_checkpoint_after_a_counter_incre
         async def last_pit(counters):
             await conn.execute("DELETE FROM laps WHERE session_participant_id=$1", mine)
             for lap, stops in counters.items():
-                await conn.execute("INSERT INTO laps(id,session_participant_id,lap_number,pitstops) "
-                                   "VALUES(gen_random_uuid(),$1,$2,$3)", mine, lap, stops)
+                await conn.execute("INSERT INTO laps(id,session_participant_id,lap_number,pitstops,lap_time_status) "
+                                   "VALUES(gen_random_uuid(),$1,$2,$3,'unknown')", mine, lap, stops)
             return (await conn.fetchrow(main.OWN_LAP_HISTORY_SQL, mine))["last_pit_lap"]
 
         assert await last_pit({1: 0, 2: 0, 3: 1, 4: 1, 5: 1}) == 3

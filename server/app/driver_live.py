@@ -3,6 +3,7 @@
 Pure functions over data the endpoint already holds, so they are unit-testable without a database. Unknown stays
 unknown (None): nothing here estimates, interpolates or invents values, and no running sector time exists.
 """
+from .lap_times import effective_status, valid_lap_time
 from .timing import finite_number, lap_count, newest_state, project_timing
 from .trackmap import SECTOR_SAMPLE_MAX_AGE_SECONDS, player_vehicle, public_race_control
 
@@ -76,7 +77,10 @@ def focus_block(slug, session, participants, history, states, now):
     history = history or {}
     last = None
     completed = me.get("total_laps") if lap_count(me.get("total_laps")) else None
-    stored_time = positive(history.get("lap_time"))
+    stored_time = positive(valid_lap_time(history))
+    stored_status = effective_status(history) if history.get("lap_number") == completed else None
+    if stored_status != "valid" and positive(me.get("last_lap_time")) is not None:
+        stored_status = None    # the stored checkpoint says "no valid time" but scoring shows one: conflicting, no claim
     live_time = positive(me.get("last_lap_time"))
     # Lap time, number and sectors must describe one lap. The stored row is used only when it is exactly the
     # lap the live scoring reports as last completed (and, when both times are known, agrees on the time);
@@ -98,6 +102,9 @@ def focus_block(slug, session, participants, history, states, now):
         "current_lap": current_lap_of(me),
         "last_lap": last,   # complete triple (number, time, sectors) of the scoring's last lap, else None
         "last_lap_number": completed if completed else None,
+        # Validity of the stored checkpoint of that very lap (`valid`, `invalid` = the provider reported no valid time,
+        # `unknown`); None without a stored checkpoint of the completed lap. Never a time.
+        "last_lap_status": stored_status if completed and history.get("lap_number") == completed else None,
         "last_lap_time": live_time,
         "best_lap_time": positive(me.get("best_lap_time")),
         "pitstops": stops if lap_count(stops) else None,

@@ -2617,3 +2617,15 @@ test('live card: a malformed driver entry is skipped alone and never breaks othe
   assert.match(broken, /Live session unavailable/);
   assert.match(broken, /Still Here/);
 });
+
+test('Driver Live names a lap without a valid time instead of inventing one (#101)', async () => {
+  const base = {live:true, driver:{display_name:'Driver'}, session:{track_name:'Track',session_type:'Race'},
+    participants:[{is_stintara_driver:true, total_laps:5}]};
+  const focus = extra => ({participant_id:'p', completed_laps:5, last_lap_number:5, last_lap_time:null, last_lap:null, ...extra});
+  const invalid = await render('live.html', {...base, focus:focus({last_lap_status:'invalid'})});
+  assert.match(invalid.innerHTML, /L5 · no valid time/);
+  const unknown = await render('live.html', {...base, focus:focus({last_lap_status:'unknown'})});
+  assert.doesNotMatch(unknown.innerHTML, /no valid time|NaN|-0:01/);
+  const valid = await render('live.html', {...base, focus:focus({last_lap_status:'valid', last_lap_time:91.234})});
+  assert.doesNotMatch(valid.innerHTML, /no valid time/);
+});

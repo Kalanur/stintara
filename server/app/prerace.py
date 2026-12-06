@@ -17,6 +17,7 @@ import math
 from statistics import median
 
 from .fuel import consumption_estimate, finite_number
+from .lap_times import effective_status
 from .lmu_resources import best_energy_estimate
 from .session_meta import trusted_laps
 
@@ -163,7 +164,7 @@ def pace_evidence(laps):
     """Median of the last clean lap times of one participant: not in the pits, plausible, at least three."""
     clean = [row["lap_time"] for row in sorted(laps, key=lambda r: r["lap_number"])
              if row.get("lap_number", 0) > 0 and row.get("in_pits") is not True
-             and number_in(row.get("lap_time"), *LAP_TIME_RANGE_S)][-PACE_WINDOW:]
+             and effective_status(row) == "valid" and number_in(row.get("lap_time"), *LAP_TIME_RANGE_S)][-PACE_WINDOW:]
     if len(clean) < PACE_MIN_SAMPLES:
         return {"value": None, "sample_count": len(clean), "minimum_samples": PACE_MIN_SAMPLES}
     return {"value": median(clean), "sample_count": len(clean), "minimum_samples": PACE_MIN_SAMPLES}
