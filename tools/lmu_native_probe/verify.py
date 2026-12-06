@@ -1,0 +1,177 @@
+"""Offline integrity and privacy verification of a capture directory (no network, read-only)."""
+import gzip
+import json
+import zlib
+from pathlib import Path
+
+from .capture import FORMAT, FORMAT_VERSION, sha256_file
+from .privacy import scan_record
+
+MAX_FINDINGS = 50
+
+
+def _read_lines(path, tolerant=False):
+    """Yield parsed records. With ``tolerant`` a truncated gzip tail (crash) ends iteration instead of raising."""
+    with gzip.open(path, "rb") as handle:
+        while True:
+            try:
+                line = handle.readline()
+            except (EOFError, zlib.error, OSError):
+                if tolerant:
+                    yield {"__truncated__": True}
+                    return
+                raise
+            if not line:
+                return
+            if tolerant and not line.endswith(b"\n"):
+                yield {"__truncated__": True}
+                return
+            record = json.loads(line)
+            record["__bytes__"] = len(line)
+            yield record
+
+
+def verify_file(path, expected=None, tolerant=False, prev_seq=0):
+    """Decode one capture file and cross-check it against its sidecar/manifest entry and its own footer."""
+    result = {"name": path.name, "ok": True, "problems": [], "records": 0, "privacy_findings": [],
+              "first_seq": None, "last_seq": prev_seq}
+
+    def problem(text):
+        result["ok"] = False
+        if text not in result["problems"]:
+            result["problems"].append(text)
+
+    if expected and expected.get("sha256") and sha256_file(path) != expected["sha256"]:
+        problem("sha256_mismatch")
+    counts = {}
+    measured_bytes = 0
+    last_seq = prev_seq
+    header = footer = None
+    truncated = False
+    try:
+        for record in _read_lines(path, tolerant):
+            if record.get("__truncated__"):
+                truncated = True
+                break
+            result["records"] += 1
+            measured_bytes += record.pop("__bytes__", 0)
+            kind = record.get("type")
+            counts[kind] = counts.get(kind, 0) + 1
+            if result["records"] == 1:
+                header = record
+            footer = record if kind == "footer" else footer
+            seq = record.get("seq")
+            if seq is not None:
+                if seq <= last_seq:
+                    problem("seq_not_increasing")  # also catches a restart of the numbering in a later file
+                last_seq = seq
+                if result["first_seq"] is None:
+                    result["first_seq"] = seq
+            findings = scan_record(record)
+            if findings and len(result["privacy_findings"]) < MAX_FINDINGS:
+                result["privacy_findings"].extend(f"{where}:{what}" for where, what in findings)
+    except (OSError, EOFError, zlib.error, ValueError) as exc:
+        problem(f"unreadable:{type(exc).__name__}")
+    result["last_seq"] = last_seq
+    if result["privacy_findings"]:
+        problem("privacy_findings")
+    if header is None or header.get("type") != "header" or header.get("format") != FORMAT \
+            or header.get("format_version") != FORMAT_VERSION:
+        problem("missing_or_unknown_header")
+    result["truncated"] = truncated
+    body = {k: v for k, v in counts.items() if k != "footer"}
+    if footer is None:
+        if not tolerant:
+            problem("missing_footer")
+    else:
+        if footer.get("records") != body:
+            problem("footer_counts_mismatch")
+        measured = (result["first_seq"], result["last_seq"] if result["first_seq"] is not None else None)
+        if (footer.get("first_seq"), footer.get("last_seq")) != measured:
+            problem("footer_sequence_mismatch")
+    if expected and footer is not None:
+        size = path.stat().st_size
+        measured_last = result["last_seq"] if result["first_seq"] is not None else None
+        checks = {"records": counts, "first_seq": result["first_seq"], "last_seq": measured_last,
+                  "bytes_compressed": size,
+                  "bytes_uncompressed": measured_bytes}
+        for key, measured in checks.items():
+            if key in expected and expected[key] != measured:
+                problem(f"metadata_mismatch:{key}")
+    result["counts"] = counts
+    return result
+
+
+def _plain_capture_name(name):
+    if not isinstance(name, str) or not name or name != Path(name).name or "\\" in name or ":" in name:
+        return False
+    return name.endswith((".jsonl.gz", ".jsonl.gz.partial"))
+
+
+def _load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def verify_directory(directory):
+    directory = Path(directory)
+    report = {"directory_ok": True, "runs": [], "orphans": []}
+    listed = set()
+    for manifest_path in sorted(directory.glob("*.manifest.json")):
+        manifest = _load(manifest_path)
+        run = {"run_id": manifest.get("run_id"), "status": manifest.get("status"), "ok": True, "files": []}
+        if manifest.get("format") != FORMAT or manifest.get("format_version") != FORMAT_VERSION:
+            run["ok"] = False
+            run["problem"] = "unknown_format"
+        if manifest.get("status") == "running":
+            run["status"] = "unclean_abort"  # the process ended without finalising the manifest
+        prev_seq = 0
+        for entry in manifest.get("files", []):
+            name = entry.get("name")
+            if not _plain_capture_name(name):  # never follow absolute, UNC, drive-qualified or nested names
+                run["ok"] = False
+                run["files"].append({"name": "<invalid>", "ok": False, "problems": ["invalid_file_name"]})
+                continue
+            path = directory / name
+            listed.add(path.name)
+            if not path.exists():
+                result = {"name": path.name, "ok": False, "problems": ["missing"]}
+            elif entry.get("status") == "aborted" or path.name.endswith(".partial"):
+                result = verify_file(path, None, tolerant=True, prev_seq=prev_seq)
+                result["status"] = "aborted"
+            else:
+                sidecar = path.with_name(path.name + ".meta.json")
+                result = verify_file(path, entry, prev_seq=prev_seq)
+                result["status"] = entry.get("status")
+                if not sidecar.exists():
+                    result["ok"] = False
+                    result["problems"].append("missing_sidecar")
+                else:
+                    listed.add(sidecar.name)
+                    meta = _load(sidecar)
+                    for key in ("sha256", "bytes_compressed", "bytes_uncompressed", "records", "first_seq",
+                                "last_seq"):
+                        if meta.get(key) != entry.get(key):
+                            result["ok"] = False
+                            result["problems"].append(f"sidecar_manifest_mismatch:{key}")
+            prev_seq = result.get("last_seq") or prev_seq
+            run["ok"] = run["ok"] and result["ok"]
+            run["files"].append(result)
+        listed.add(manifest_path.name)
+        report["runs"].append(run)
+    for path in sorted(directory.iterdir()) if directory.exists() else []:
+        if not path.is_file() or path.name in listed or path.name.endswith((".tmp", ".meta.json")):
+            continue
+        if path.name.endswith(".jsonl.gz.partial"):
+            result = verify_file(path, None, tolerant=True)
+            result["status"] = "unclosed_partial"
+        elif path.name.endswith(".jsonl.gz"):
+            result = verify_file(path, None)  # closed but unlisted: decode and scan it like any other capture
+            result["status"] = "unlisted_closed"
+            result["ok"] = False
+            result["problems"].append("unlisted_closed_capture")
+        else:
+            result = {"name": path.name, "status": "unlisted", "ok": True, "problems": []}
+        report["orphans"].append(result)
+    report["directory_ok"] = bool(report["runs"]) and all(r["ok"] for r in report["runs"]) and all(
+        o.get("ok", True) and not o.get("privacy_findings") for o in report["orphans"])
+    return report
