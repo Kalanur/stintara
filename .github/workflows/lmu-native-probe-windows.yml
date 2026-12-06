@@ -1,0 +1,37 @@
+name: LMU native probe (Windows)
+
+on:
+  push:
+    branches: ['**']
+    paths: ['tools/lmu_native_probe/**', 'tests/*native_probe*', '.github/workflows/lmu-native-probe-windows.yml']
+  pull_request:
+    paths: ['tools/lmu_native_probe/**', 'tests/*native_probe*', '.github/workflows/lmu-native-probe-windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Probe tests (synthetic data; isolated test mappings, never LMU_Data)
+        shell: pwsh
+        run: |
+          python -m pip install "pytest>=8,<10" "PyInstaller>=6.11,<7"
+          python -m pytest --noconftest -p no:cacheprovider -v tests/test_lmu_native_probe.py tests/test_lmu_native_probe_windows.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native probe tests failed' }
+      - name: Build, self-test and package
+        shell: pwsh
+        run: ./tools/lmu_native_probe/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StintaraLmuNativeProbe-windows
+          if-no-files-found: error
+          path: |
+            dist/native-probe/StintaraLmuNativeProbe-*-windows-x64.zip
+            dist/native-probe/SHA256SUMS-native-probe.txt
