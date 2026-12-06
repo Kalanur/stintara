@@ -199,10 +199,12 @@ async def test_driver_live_does_not_present_an_old_sample_as_current(db):
     agent = await make_agent(db, "me")
     await start(agent)
     await telemetry(db, agent, 50.0)
-    assert (await main.api_driver_live("me"))["strategy"]["fuel_l"] == 50.0
+    live = await main.api_driver_live("me")
+    assert live["strategy"]["fuel_l"] == 50.0 and live["strategy_last_known"] is None
     async with db.acquire() as conn:                       # the car was lost long ago; the stored sample is history
         await conn.execute("UPDATE strategy_samples SET recorded_at=now() - interval '60 seconds'")
-    assert (await main.api_driver_live("me"))["strategy"] is None
+    live = await main.api_driver_live("me")
+    assert live["strategy"] is None and live["strategy_last_known"]["fuel_l"] == 50.0
     async with db.acquire() as conn:                       # stored history itself is untouched
         assert await conn.fetchval("SELECT count(*) FROM strategy_samples") == 1
 
@@ -264,3 +266,69 @@ async def test_counter_check_unrelated_participant_is_never_chosen(db):
                            " SELECT $1,session_id,'lmu',55,'Phantom',NULL FROM session_participants LIMIT 1", uuid7())
     await telemetry(db, agent, 50.0)
     assert await samples(db) == [(50.0, 7)]
+
+
+async def test_fresh_sample_after_player_loss_is_last_known_not_current(db):
+    """A sample younger than 15 s is still stored history once the agent's frame no longer shows the player car."""
+    agent = await make_agent(db, "me")
+    await start(agent)
+    await telemetry(db, agent, 50.0)
+    await scoring(agent, -1, 101.0)
+    live = await main.api_driver_live("me")
+    assert live["strategy"] is None and live["strategy_last_known"]["fuel_l"] == 50.0
+    await scoring(agent, 7, 102.0)                         # the player car is back: the same sample is current again
+    live = await main.api_driver_live("me")
+    assert live["strategy"]["fuel_l"] == 50.0 and live["strategy_last_known"] is None
+
+
+async def test_driver_live_without_any_sample(db):
+    agent = await make_agent(db, "me")
+    await start(agent)
+    live = await main.api_driver_live("me")
+    assert live["strategy"] is None and live["strategy_last_known"] is None
+
+
+async def test_telemetry_without_a_clock_is_not_attributed(db):
+    agent = await make_agent(db, "me")
+    await start(agent)
+    main.runtime[str(agent["id"])]["last_sample_at"] = None
+    await main.handle_message(agent, "lmu", "telemetry", {"current_et": None, "fuel": 12.0, "fuel_capacity": 100.0, "tires": []}, "e1")
+    await main.handle_message(agent, "lmu", "telemetry", {"fuel": 12.0, "fuel_capacity": 100.0, "tires": []}, "e1")
+    assert await samples(db) == []
+
+
+async def test_scoring_without_a_clock_does_not_attribute_telemetry(db):
+    agent = await make_agent(db, "me")
+    await start(agent)
+    await main.handle_message(agent, "lmu", "scoring",
+                              {"session_type": "Race", "session_time": None, "player_vehicle_id": 7, "vehicles": FIELD}, "e1")
+    await telemetry(db, agent, 12.0)
+    assert await samples(db) == []
+
+
+async def test_reconnect_before_new_scoring_cancels_current(db):
+    agent = await make_agent(db, "me")
+    await start(agent, epoch="e1")
+    await telemetry(db, agent, 50.0)
+    assert (await main.api_driver_live("me"))["strategy"]["fuel_l"] == 50.0
+    # A new Pitwall connection announces itself (any message) before its first scoring frame arrives.
+    await main.handle_message(agent, "lmu", "race_control", {}, "e2")
+    live = await main.api_driver_live("me")
+    assert live["strategy"] is None and live["strategy_last_known"]["fuel_l"] == 50.0
+
+
+async def test_conflicting_agent_states_resolve_conservatively(db):
+    agent = await make_agent(db, "me")
+    await start(agent)
+    await telemetry(db, agent, 50.0)
+    sid = main.runtime[str(agent["id"])]["session_id"]
+    other_state = {"driver_slug": "me", "session_id": sid, "last_scoring_at": time.monotonic(),
+                   "scoring": frame(-1, 101.0), "scoring_epoch": "e1", "source_epoch": "e1"}
+    main.runtime["second-agent-state"] = other_state       # a second state of the same driver reports player loss
+    try:
+        live = await main.api_driver_live("me")
+        assert live["strategy"] is None and live["strategy_last_known"]["fuel_l"] == 50.0
+        other_state["last_scoring_at"] = time.monotonic() - 60      # once that state is stale it no longer counts
+        assert (await main.api_driver_live("me"))["strategy"]["fuel_l"] == 50.0
+    finally:
+        main.runtime.pop("second-agent-state", None)

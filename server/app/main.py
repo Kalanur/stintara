@@ -325,6 +325,36 @@ def public_driver(row) -> dict[str, Any]:
 STRATEGY_INTERNAL_COLUMNS = ("id", "session_participant_id")
 
 
+def slug_state_binding(driver_slug, session_id, states, now):
+    """Local vehicle ids that EVERY fresh scoring frame of this driver's agents in the session verifies as the player vehicle.
+
+    Conservative: a frame without a verified player vehicle, or from a connection (source epoch) newer than its last
+    scoring frame, cancels the binding; several agents must agree (intersection). A retained, disconnected state does
+    not count once its scoring is older than FUEL_FRESH_SECONDS.
+    """
+    slots = None
+    for state in states:
+        if (state.get("driver_slug") == driver_slug and state.get("session_id") == session_id
+                and now - state.get("last_scoring_at", -1e9) < FUEL_FRESH_SECONDS):
+            slot = verified_player_slot(state, state.get("source_epoch"))
+            found = set() if slot is None else {slot}
+            slots = found if slots is None else slots & found
+    return slots or set()
+
+
+def driver_strategy_blocks(row, verified_slots):
+    """Driver Live strategy semantics (#108). `strategy` is CURRENT telemetry only: a sample of the last
+    FUEL_FRESH_SECONDS whose vehicle the agent's current scoring frame still shows as its player vehicle. Anything
+    else the participant has stored is `strategy_last_known` (its `recorded_at` says when): never presented as live."""
+    if not row:
+        return {"strategy": None, "strategy_last_known": None}
+    row = dict(row)
+    vehicle, age = row.pop("sample_vehicle_id", None), row.pop("sample_age_s", None)
+    block = public_strategy(row)
+    current = age is not None and age <= FUEL_FRESH_SECONDS and vehicle in verified_slots
+    return {"strategy": block if current else None, "strategy_last_known": None if current else block}
+
+
 def public_strategy(row) -> dict[str, Any] | None:
     """The latest sample of the own participant (fuel, tyres, temperatures: public race information in the test
     phase) without row identifiers."""
@@ -787,12 +817,13 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
         )
         strategy = await conn.fetchrow(
             """
-            SELECT ss.* FROM strategy_samples ss
+            SELECT ss.*, sp.local_vehicle_id AS sample_vehicle_id,
+                   EXTRACT(EPOCH FROM (clock_timestamp() - ss.recorded_at)) AS sample_age_s
+            FROM strategy_samples ss
             JOIN session_participants sp ON sp.id=ss.session_participant_id
             WHERE sp.session_id=$1 AND sp.driver_id=$2
-              AND ss.recorded_at > now() - make_interval(secs => $3)
             ORDER BY ss.recorded_at DESC LIMIT 1
-            """, session["id"], driver["id"], float(FUEL_FRESH_SECONDS)
+            """, session["id"], driver["id"]
         )
     participants = [dict(p) for p in participants]
     own = [p for p in participants if p["is_stintara_driver"]]
@@ -832,7 +863,7 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
         "focus": focus_block(driver["slug"], dict(session), timing_rows, history, list(runtime.values()), now),
         "session": {**dict(session), "weather": normalize_weather(session["weather"], session["simulator_provider"])},
         "participants": participants,
-        "strategy": public_strategy(strategy),
+        **driver_strategy_blocks(strategy, slug_state_binding(driver["slug"], session["id"], list(runtime.values()), now)),
     }
 
 
@@ -1252,13 +1283,17 @@ async def handle_message(agent, provider, kind, payload, source_epoch=None):
         if state.get("track_name") != state.get("persisted_track"):
             return
         elapsed = state.get("scoring", {}).get("session_time")
-        if elapsed is not None and payload.get("current_et") is not None:
-            # The telemetry clock must sit in the window of the current scoring frame, the frame's age included. A
-            # message from before a session reset (ET far ahead of the restarted scoring clock) or delayed past it
-            # is dropped; a few seconds of skew between the two feeds are tolerated.
-            age = time.monotonic() - state.get("last_scoring_at", 0)
-            if not elapsed - 2 <= payload["current_et"] <= elapsed + age + 2:
-                return
+        # The telemetry clock must sit in the window of the current scoring frame, the frame's age included. A
+        # message from before a session reset (ET far ahead of the restarted scoring clock) or delayed past it is
+        # dropped; a few seconds of skew between the two feeds are tolerated. Both clocks are optional in the
+        # protocol, but Pitwall delivers them with every message (docs/CROSSING_EVIDENCE.md): a message without
+        # either cannot be placed on the scoring clock and is not attributed (fail closed).
+        current_et = payload.get("current_et")
+        if elapsed is None or current_et is None:
+            return
+        age = time.monotonic() - state.get("last_scoring_at", 0)
+        if not elapsed - 2 <= current_et <= elapsed + age + 2:
+            return
         await store_strategy_sample(agent, session_id, payload, source_epoch)
 
 

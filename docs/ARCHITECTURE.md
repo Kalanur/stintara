@@ -450,15 +450,19 @@ inferred from names, a first participant or `LIMIT 1`):
 Consequences: after a vehicle change to a slot that was never bound to the driver, or while the player vehicle is lost,
 no samples are stored. If the unbound slot was only seen between two 1 Hz persistence points, returning to the bound
 vehicle resumes them; once the persistence has bound the new slot too, the driver is bound twice (#63) and no samples are
-stored for the rest of that session (fail closed, the same ambiguity the public listings already treat as unverified). The Driver Live `strategy` block shows only a sample
-of the last 15 s (`FUEL_FRESH_SECONDS`), so a stored older sample is never presented as live telemetry. Stored
-samples are not deleted or corrected.
+stored for the rest of that session (fail closed, the same ambiguity the public listings already treat as unverified). Driver Live separates **current telemetry** from **last known values**: `strategy` holds the newest stored sample only
+if it is at most 15 s old (`FUEL_FRESH_SECONDS`) **and** the agent's current scoring frame still shows that sample's vehicle
+as its verified player vehicle; otherwise the same values appear as `strategy_last_known` (with their `recorded_at`)
+and the UI shows no live fuel/tyre values. So a sample that is still fresh when the player car is lost is already
+"last known". Stored samples are not deleted or corrected. Telemetry or scoring without a clock (`current_et`,
+`session_time`) is not attributed (Pitwall delivers both with every message, so this does not affect agent 0.3.1).
 
 Limits (not verified in the field): the provider's behaviour without a player vehicle is known only from its reference
 code. Telemetry delayed across a player change cannot be distinguished by the server because messages have no vehicle
 identity; the 15 s freshness, the ET lower bound and the epoch check bound but do not exclude this. A complete solution
 would need a vehicle identity or lap-start marker in the telemetry message (agent/protocol change, not part of #108).
-Pre-race capacity/energy fields still read the latest stored sample of the unambiguous own participant.
+Pre-race capacity/energy fields deliberately keep reading the latest stored sample of the unambiguous own participant
+(historical evidence whose provenance is this contract, shown as race preparation, never as live vehicle telemetry).
 
 ## Session limits and SessionInfo binding (#20; implemented, synthetic and capture-derived verification only)
 
