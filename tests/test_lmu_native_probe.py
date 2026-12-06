@@ -1195,3 +1195,15 @@ def test_discarded_characters_and_embedded_steam_ids_do_not_hide_private_values(
         assert decode.text(text.encode()) == "[redacted]", text
         assert scan_record({"v": text}), text
     assert decode.text(("Car " + steam + "0").encode()) == "Car " + steam + "0"  # 18 digits: not a Steam ID
+
+
+def test_addresses_adjacent_to_letters_are_still_found():
+    from tools.lmu_native_probe.privacy import looks_private
+    v4 = ".".join(["203", "0", "113", "42"])
+    v6 = ":".join(["2001", "db8", "", "1"])
+    for text in (f"Team_{v4}", f"ID{v4}", f"{v4}x", f"ID{v6}", f"Team_{v6}", f"x{v6}y"):
+        assert looks_private(text), text
+        assert decode.text(text.encode()) == "[redacted]", text
+        assert scan_record({"v": text}), text
+    for benign in ("Lap 12:34:56", "Car 7: Team A", "v1.2.3", "1:23.456", "GT3 #5: Pro"):
+        assert not looks_private(benign), benign

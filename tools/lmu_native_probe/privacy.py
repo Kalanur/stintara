@@ -27,7 +27,7 @@ _PATTERNS = (
     ("steam_id", re.compile(r"(?<!\d)7656119\d{10}(?!\d)")),
 )
 _IPV6_CANDIDATE = re.compile(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*")
-_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)")  # letters and underscores may touch an address
 _STEAM_RANGE = (76561190000000000, 76561200000000000)
 
 
@@ -45,19 +45,30 @@ class Pseudonymizer:
         return "Pseudonymizer(<ephemeral>)"
 
 
+def _has_ipv6(text):
+    """True when any address-shaped run, or any suffix of it (adjacent hex letters like ``ID2001:db8::1``), parses."""
+    for candidate in _IPV6_CANDIDATE.findall(text):
+        candidate = candidate[:100]
+        for start in range(len(candidate)):
+            tail = candidate[start:]
+            if tail.count(":") < 2:
+                break
+            for variant in (tail, tail.strip(":"), tail.rsplit(":", 1)[0]):  # last: "addr:port"
+                try:
+                    address = ipaddress.ip_address(variant)
+                except ValueError:
+                    continue
+                if address.version == 6 and not (address.is_loopback or address.is_unspecified):
+                    return True
+    return False
+
+
 def _scan_string(text, path, findings):
     for name, pattern in _PATTERNS:
         if pattern.search(text):
             findings.append((path, name))
-    for candidate in _IPV6_CANDIDATE.findall(text):
-        for variant in (candidate, candidate.strip(":"), candidate.rsplit(":", 1)[0]):  # last: "addr:port"
-            try:
-                address = ipaddress.ip_address(variant)
-            except ValueError:
-                continue
-            if address.version == 6 and not (address.is_loopback or address.is_unspecified):
-                findings.append((path, "ipv6"))
-                break
+    if _has_ipv6(text):
+        findings.append((path, "ipv6"))
     for match in _IPV4.findall(text):
         try:
             address = ipaddress.ip_address(match)
