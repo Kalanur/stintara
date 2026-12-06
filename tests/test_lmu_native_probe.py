@@ -1370,3 +1370,30 @@ def test_rejected_footer_fails_the_run_instead_of_reporting_a_complete_capture(c
     assert not [f for f in manifest["files"] if f["status"] == "complete"]
     (run,) = verify_directory(capture_dir)["runs"]
     assert run["status"] == "failed" and all(f["status"] == "aborted" for f in run["files"])
+
+
+def test_late_write_error_after_close_timeout_still_refreshes_the_manifest(capture_dir):
+    release = threading.Event()
+
+    class FailsLate:
+        def __init__(self, path, mode):
+            self._f = open(path, mode)
+
+        def write(self, data):
+            release.wait(5)
+            raise OSError(28, "No space left on device")
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+    w = make_writer(capture_dir, opener=FailsLate)
+    w.start()
+    w.submit(record(1))
+    assert w.close(timeout=0.3) == "failed"
+    release.set()
+    w._thread.join(5)
+    assert w.failure == "disk_full" and w._file is None
+    manifest = json.loads(next(capture_dir.glob("*.manifest.json")).read_text())
+    assert manifest["status"] == "failed" and manifest["stop_reason"] == "disk_full"
+    assert manifest["files"] and manifest["files"][0]["status"] == "aborted"
+    assert manifest["drops_total"] >= 1

@@ -78,6 +78,7 @@ class CaptureWriter:
         self.files = []
         self.failure = None  # None or machine-readable reason
         self.stop_requested = None
+        self._outlived_close = False  # the worker was still running when close() gave up waiting
         self._thread = None
         self._file = None
         self._started_mono = None
@@ -133,6 +134,7 @@ class CaptureWriter:
                     continue
             self._thread.join(max(0.0, deadline - time.monotonic()))
             if self._thread.is_alive():  # never report a clean end while the writer still owns an open file
+                self._outlived_close = True
                 self.failure = self.failure or "writer_timeout"
         if self.failure:
             status = "failed"
@@ -210,8 +212,8 @@ class CaptureWriter:
         finally:
             if self._file:  # also after a writer_timeout failure: never leave the handle open
                 self._abandon_file()
-            if self.failure == "writer_timeout":
-                self._finish_manifest("failed", "writer_timeout")  # accounting as of the real end of the worker
+            if self._outlived_close:
+                self._finish_manifest("failed", self.failure or "writer_timeout")  # accounting as of the real end of the worker
 
     def _open_file(self):
         index = len(self.files) + 1
