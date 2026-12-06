@@ -1207,3 +1207,25 @@ def test_addresses_adjacent_to_letters_are_still_found():
         assert scan_record({"v": text}), text
     for benign in ("Lap 12:34:56", "Car 7: Team A", "v1.2.3", "1:23.456", "GT3 #5: Pro"):
         assert not looks_private(benign), benign
+
+
+def test_ipv6_substrings_keys_tuples_and_oversized_strings_fail_closed():
+    import time
+
+    from tools.lmu_native_probe.privacy import looks_private
+    v6 = ":".join(["2001", "db8", "", "1"])
+    for text in (v6 + "abcd", "ab" + v6 + "cd", f"[{v6}]:64297", "z" * 80 + v6 + "q" * 80):
+        assert looks_private(text), text
+        assert scan_record({"v": text}), text
+    private = chr(47) + "srv" + chr(47) + "private" + chr(47) + "x"
+    assert scan_record({private: 1}) and scan_record({"ok": (private,)}) and scan_record({"ok": [(1, private)]})
+    findings = scan_record({private: 1})
+    assert all(private not in where for where, _ in findings)  # a private key is never echoed into reports
+    assert ("$.ok#key", "oversized_string") not in scan_record({"ok": 1})
+    assert any(what == "oversized_string" for _, what in scan_record({"v": "a" * 5000}))
+    assert any(what == "unsupported_type" for _, what in scan_record({"v": {1, 2}}))
+    assert any(what == "unsupported_type" for _, what in scan_record({"v": b"bytes"}))
+    for hostile in ("a" * 2000, ":" * 2000, "f:" * 1000, "1." * 1000):
+        started = time.perf_counter()
+        scan_record({"v": hostile})
+        assert time.perf_counter() - started < 1.0
