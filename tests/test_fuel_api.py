@@ -22,8 +22,8 @@ async def test_fuel_api_membership_checkpoints_latest_strategy_and_readonly(db):
         unresolved = next(p['id'] for p in participants if p['local_vehicle_id'] == 8)
         for participant in [own, unresolved]:
             for lap in [4, 1, 3, 2]:
-                await conn.execute('''INSERT INTO laps(id,session_participant_id,lap_number,fuel_remaining_l,pitstops,in_pits)
-                    VALUES($1,$2,$3,$4,0,false)''', uuid7(), participant, lap, 53 - 3 * lap)
+                await conn.execute('''INSERT INTO laps(id,session_participant_id,lap_number,fuel_remaining_l,pitstops,in_pits,lap_time_status)
+                    VALUES($1,$2,$3,$4,0,false,'unknown')''', uuid7(), participant, lap, 53 - 3 * lap)
         now = await conn.fetchval('SELECT now()')
         for age, fuel, provider in [(0, 24, 9), (60, 99, 88)]:
             await conn.execute('''INSERT INTO strategy_samples(id,session_participant_id,recorded_at,fuel_l,fuel_capacity_l,

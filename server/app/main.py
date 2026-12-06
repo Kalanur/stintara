@@ -35,6 +35,7 @@ from .lap_sensors import (
     observe_crossing,
     owns_sensor_fields,
 )
+from .lap_times import positive_finite_sql, scoring_time, valid_pace_times
 from .lifecycle import end_observation, expire_observations, resolve_session
 from .lmu_resources import energy_diagnostics, lmu_resources, pit_settings
 from .migrations import migrate_sample_ids
@@ -66,6 +67,21 @@ POSTGRES_USER = os.environ.get("POSTGRES_USER", "stintara")
 POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "")
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
+# A lock that cannot be taken within this time fails the startup migration (and with it the whole transaction)
+# instead of hanging behind, for example, a running dump; the next start retries the idempotent migration.
+STARTUP_LOCK_TIMEOUT = "5s"
+
+
+async def apply_schema(conn) -> None:
+    """The idempotent startup migration, atomic: everything or nothing."""
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{STARTUP_LOCK_TIMEOUT}'")
+        await conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+        await migrate_sample_ids(conn)
+        pending = await conn.fetchval(
+            "SELECT count(*) FROM pg_constraint WHERE conrelid='laps'::regclass AND NOT convalidated")
+    if pending:   # legacy rows violate a lap constraint: it guards new rows, validation waits for an operator decision
+        logger.warning("laps constraint(s) not validated because existing rows violate them: %s", pending)
 
 ENERGY_CHECKPOINT_MAX_AGE_SECONDS = 5
 SESSION_TIMEOUT_SECONDS = int(os.environ.get("SESSION_TIMEOUT_SECONDS", "120"))
@@ -252,9 +268,7 @@ async def bootstrap() -> None:
     if pool is None:
         raise RuntimeError("database connection failed") from last_error
     async with pool.acquire() as conn:
-        async with conn.transaction():
-            await conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
-            await migrate_sample_ids(conn)
+        await apply_schema(conn)
         driver_name = os.environ.get("BOOTSTRAP_DRIVER_NAME", "Stintara Driver")
         driver_slug = os.environ.get("BOOTSTRAP_DRIVER_SLUG", "driver").strip().lower()
         agent_name = os.environ.get("BOOTSTRAP_AGENT_NAME", "gaming-pc")
@@ -415,12 +429,18 @@ PUBLIC_BINDING_SQL = f"""{VERIFIED_BINDING_SQL} AND (
     SELECT count(*) FROM session_participants same WHERE same.session_id=s.id AND same.driver_id=sp.driver_id) = 1"""
 
 
+def overlay_value(key, value):
+    """Live scoring value as shown to clients; the provider's `-1`/0 "no time" sentinel never leaves the server (#101)."""
+    return scoring_time(value) if key in ("last_lap_time", "best_lap_time") else value
+
+
 async def get_live_rows(slug: str | None = None) -> list[dict[str, Any]]:
     assert pool
     query = f"""
         SELECT s.id AS session_id, s.session_type, s.track_name, s.track_length_m,
                s.started_at, d.slug, d.display_name,
-               sp.position, sp.total_laps, sp.last_lap_time, sp.best_lap_time,
+               sp.position, sp.total_laps, {positive_finite_sql('sp.last_lap_time', 'last_lap_time')},
+               {positive_finite_sql('sp.best_lap_time', 'best_lap_time')},
                sp.car_name, sp.car_class, sp.in_pits
           FROM sessions s
           JOIN session_participants sp ON sp.session_id=s.id
@@ -442,7 +462,7 @@ async def get_live_rows(slug: str | None = None) -> list[dict[str, Any]]:
                 vehicle = next((v for v in scoring.get("vehicles", []) if v["id"] == scoring.get("player_vehicle_id")), None)
                 if vehicle:
                     for key in ("position", "total_laps", "last_lap_time", "best_lap_time", "car_name", "in_pits"):
-                        row[key] = vehicle.get(key)
+                        row[key] = overlay_value(key, vehicle.get(key))
     for row in result:
         row.update(vehicle_identity(row))
     return result
@@ -548,7 +568,7 @@ def spectator_participants(rows, session_id, live, states, now, session_type=Non
         vehicle = vehicles.get(p["local_vehicle_id"])
         if vehicle:
             for key in ("position", "total_laps", "last_lap_time", "best_lap_time", "in_pits"):
-                p[key] = vehicle.get(key)
+                p[key] = overlay_value(key, vehicle.get(key))
             p["gap_to_leader"] = vehicle.get("time_behind_leader")
             p["laps_behind_leader"] = vehicle.get("laps_behind_leader")
             if p["local_vehicle_id"] in measured:
@@ -585,11 +605,12 @@ async def api_session_live(session_id: UUID) -> dict[str, Any]:
                                       session_id, *window.args())
         if not session:
             raise HTTPException(404, SESSION_NOT_FOUND)
-        participants = await conn.fetch("""
+        participants = await conn.fetch(f"""
             SELECT p.id, d.slug AS driver_slug, p.local_vehicle_id,
                    p.display_name, p.team_name, p.car_name, p.car_class,
                    CASE WHEN p.provider='lmu' THEN NULL ELSE p.car_number END AS car_number,
-                   p.position, p.total_laps, p.last_lap_time, p.best_lap_time, p.in_pits,
+                   p.position, p.total_laps, {positive_finite_sql('p.last_lap_time', 'last_lap_time')},
+                   {positive_finite_sql('p.best_lap_time', 'best_lap_time')}, p.in_pits,
                    p.pitstops, p.finish_status, p.has_telemetry, pit.last_pit_lap,
                    p.gap_to_leader, p.laps_behind_leader,
                    lap.lap_number AS sector_lap_number, lap.sector1, lap.sector2, lap.sector3,
@@ -685,7 +706,7 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
                                     session_id, participant_id, *window.args())
         if not context:
             raise HTTPException(404, "session participant not found")
-        laps = await conn.fetch("""SELECT lap_number,lap_time,fuel_remaining_l,pitstops,in_pits,energy_remaining_fraction
+        laps = await conn.fetch("""SELECT lap_number,lap_time,lap_time_status,fuel_remaining_l,pitstops,in_pits,energy_remaining_fraction
             FROM laps WHERE session_participant_id=$1 ORDER BY lap_number""", participant_id)
         row = await conn.fetchrow("""SELECT * FROM strategy_samples WHERE session_participant_id=$1
             ORDER BY recorded_at DESC,id DESC LIMIT 1""", participant_id)
@@ -698,7 +719,7 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
     vehicle = next((v for v in scoring.get("vehicles", []) if v["id"] == context["local_vehicle_id"]), None)
     completed = vehicle["total_laps"] if vehicle else context["total_laps"]
     timing = session_timing(context, scoring)
-    pace_times = [r["lap_time"] for r in laps if r["in_pits"] is not True]
+    pace_times = valid_pace_times(laps)
     # Share of the current lap already driven; only from a fresh observation of this car, never while it is in the pits.
     phase = (lap_fraction(vehicle.get("lap_dist"), context["track_length_m"])
              if vehicle and vehicle.get("in_pits") is not True else None)
@@ -747,7 +768,7 @@ async def api_driver_prerace(
             own = await conn.fetch("""SELECT id,car_name FROM session_participants
                 WHERE session_id=$1 AND driver_id=$2 LIMIT 2""", session["id"], driver["id"])
             if len(own) == 1:
-                laps = await conn.fetch("""SELECT lap_number,lap_time,fuel_remaining_l,pitstops,in_pits,
+                laps = await conn.fetch("""SELECT lap_number,lap_time,lap_time_status,fuel_remaining_l,pitstops,in_pits,
                     energy_remaining_fraction FROM laps WHERE session_participant_id=$1 ORDER BY lap_number""",
                                         own[0]["id"])
                 sample = await conn.fetchrow("""SELECT fuel_capacity_l,energy_available,energy_kind,energy_history,
@@ -772,9 +793,9 @@ async def api_driver_prerace(
 
 
 OWN_LAP_HISTORY_SQL = """
-    SELECT lap.lap_number, lap.lap_time, lap.sector1, lap.sector2, lap.sector3, pit.last_pit_lap
+    SELECT lap.lap_number, lap.lap_time, lap.lap_time_status, lap.sector1, lap.sector2, lap.sector3, pit.last_pit_lap
     FROM (SELECT 1) one
-    LEFT JOIN LATERAL (SELECT lap_number,lap_time,sector1,sector2,sector3 FROM laps
+    LEFT JOIN LATERAL (SELECT lap_number,lap_time,lap_time_status,sector1,sector2,sector3 FROM laps
         WHERE session_participant_id=$1 AND lap_number > 0 ORDER BY lap_number DESC LIMIT 1) lap ON true
     LEFT JOIN LATERAL (
         SELECT max(lap_number) AS last_pit_lap FROM (
@@ -804,10 +825,11 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
         if not session:
             return {"driver": public_driver(driver), "live": False}
         participants = await conn.fetch(
-            """
+            f"""
             SELECT id AS participant_id,local_vehicle_id,display_name,team_name,car_name,car_class,
                    CASE WHEN provider='lmu' THEN NULL ELSE car_number END AS car_number,
-                   position,total_laps,last_lap_time,best_lap_time,gap_to_leader,
+                   position,total_laps,{positive_finite_sql('last_lap_time', 'last_lap_time')},
+                   {positive_finite_sql('best_lap_time', 'best_lap_time')},gap_to_leader,
                    laps_behind_leader,in_pits,pitstops,finish_status,has_telemetry,
                    CASE WHEN driver_id=$2 THEN true ELSE false END AS is_stintara_driver
             FROM session_participants
@@ -844,7 +866,7 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
         vehicle = by_vehicle.get(participant["local_vehicle_id"])
         if vehicle:
             for key in ("position", "total_laps", "last_lap_time", "best_lap_time", "in_pits"):
-                participant[key] = vehicle.get(key)
+                participant[key] = overlay_value(key, vehicle.get(key))
             participant["gap_to_leader"] = vehicle.get("time_behind_leader")
             participant["laps_behind_leader"] = vehicle.get("laps_behind_leader")
     participants.sort(key=lambda p: p["position"] if p["position"] is not None else 9999)
@@ -976,7 +998,7 @@ async def upsert_participants_on_connection(conn, agent, session_id, payload, pr
             """,
             uuid7(), session_id, driver_id, local_id, v.get("driver_name") or f"Vehicle {local_id}",
             v.get("team_name"), v.get("car_name"), v.get("vehicle_class"), v.get("car_number"),
-            v.get("position"), v.get("total_laps", 0), v.get("last_lap_time"), v.get("best_lap_time"),
+            v.get("position"), v.get("total_laps", 0), scoring_time(v.get("last_lap_time")), scoring_time(v.get("best_lap_time")),
             v.get("time_behind_leader"), v.get("laps_behind_leader"), bool(v.get("in_pits", False)), provider,
         )
         known[local_id] = {"id": row["id"], "display_name": row["display_name"]}

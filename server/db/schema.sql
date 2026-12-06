@@ -211,6 +211,41 @@ ALTER TABLE session_observations ADD COLUMN IF NOT EXISTS last_session_time doub
 ALTER TABLE laps ADD COLUMN IF NOT EXISTS tyre_snapshot jsonb;
 ALTER TABLE laps ADD COLUMN IF NOT EXISTS damage jsonb;
 ALTER TABLE laps ADD COLUMN IF NOT EXISTS energy_remaining_fraction double precision;
+
+-- #101 PR A: explicit lap time validity. Additive; the default `valid` keeps writers of earlier versions correct
+-- (they only ever stored positive times). `lap_completed_et` is provider provenance only (never a lap time).
+ALTER TABLE laps ADD COLUMN IF NOT EXISTS lap_time_status text NOT NULL DEFAULT 'valid';
+ALTER TABLE laps ADD COLUMN IF NOT EXISTS lap_completed_et double precision;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'laps'::regclass AND conname = 'ck_laps_time_status') THEN
+    ALTER TABLE laps ADD CONSTRAINT ck_laps_time_status CHECK (
+      (lap_time_status = 'valid'
+        AND lap_time IS NOT NULL AND lap_time > 0 AND lap_time < 'Infinity'::double precision)
+     OR (lap_time_status IN ('invalid','unknown') AND lap_time IS NULL)) NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'laps'::regclass AND conname = 'ck_laps_completed_et') THEN
+    ALTER TABLE laps ADD CONSTRAINT ck_laps_completed_et CHECK (
+      lap_completed_et IS NULL
+      OR (lap_completed_et > '-Infinity'::double precision AND lap_completed_et < 'Infinity'::double precision)) NOT VALID;
+  END IF;
+  -- Validation only when every existing row satisfies the contract: legacy violations must never stop the server from
+  -- starting (the constraint then keeps guarding every new and changed row; a later start validates it).
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'laps'::regclass AND conname = 'ck_laps_time_status'
+             AND NOT convalidated)
+     AND NOT EXISTS (SELECT 1 FROM laps WHERE NOT (
+      (lap_time_status = 'valid'
+        AND lap_time IS NOT NULL AND lap_time > 0 AND lap_time < 'Infinity'::double precision)
+     OR (lap_time_status IN ('invalid','unknown') AND lap_time IS NULL))) THEN
+    ALTER TABLE laps VALIDATE CONSTRAINT ck_laps_time_status;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'laps'::regclass AND conname = 'ck_laps_completed_et'
+             AND NOT convalidated)
+     AND NOT EXISTS (SELECT 1 FROM laps WHERE NOT (lap_completed_et IS NULL
+      OR (lap_completed_et > '-Infinity'::double precision AND lap_completed_et < 'Infinity'::double precision))) THEN
+    ALTER TABLE laps VALIDATE CONSTRAINT ck_laps_completed_et;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS ix_observations_agent ON session_observations(agent_id);
 CREATE INDEX IF NOT EXISTS ix_observations_active ON session_observations(last_seen_at) WHERE ended_at IS NULL;
 ALTER TABLE strategy_samples ADD COLUMN IF NOT EXISTS tyre_temp_inner_fl_c double precision;

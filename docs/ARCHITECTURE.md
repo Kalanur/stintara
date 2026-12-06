@@ -464,6 +464,33 @@ would need a vehicle identity or lap-start marker in the telemetry message (agen
 Pre-race capacity/energy fields deliberately keep reading the latest stored sample of the unambiguous own participant
 (historical evidence whose provenance is this contract, shown as race preparation, never as live vehicle telemetry).
 
+## Lap time validity (#101 PR A; schema and readers only, verified with synthetic PostgreSQL tests)
+
+`laps.lap_time_status` is `valid`, `invalid` (the provider reported "no valid time", `-1`) or `unknown`. One constraint
+(`ck_laps_time_status`) ties it to `lap_time`: `valid` means a finite positive time, `invalid` and `unknown` mean SQL
+`NULL`; no sentinel, NaN or infinity is storable. `lap_completed_et` is a nullable, finite-or-NULL provenance column
+(provider lap-completion clock) and never a lap time. Both columns are additive; the default `valid` keeps writers of
+earlier versions correct (they only store positive times), a time-less insert without an explicit status fails loudly.
+This PR does not change the lap checkpoint writer: nothing yet creates `invalid`/`unknown` rows (PR B of the design).
+
+Startup migration (`apply_schema`, one transaction, idempotent): `SET LOCAL lock_timeout = '5s'` (a lock that cannot
+be taken fails the whole start instead of hanging; the next start retries), the schema script, `migrate_sample_ids`.
+The constraints are added `NOT VALID` and validated only when no existing row violates them, so legacy violations
+never stop the server from starting; an unvalidated constraint still checks every new and changed row (an update of a
+violating legacy row is rejected) and its presence is logged as a warning without values. Operator rule: a production
+preflight that finds violating rows pauses the deployment for an owner decision. Readers treat such a row as
+`unknown` (`lap_times.effective_status`): Pace, Best and the finish projection use only effective `valid` rows.
+
+Scoring times: new writes store `last_lap_time`/`best_lap_time` only if finite and positive (`-1` becomes NULL), and
+every live endpoint (`/api/live`, session live, Driver Live, including the live observation overlay) shows a
+non-positive stored or observed value as `null`. Stored legacy `-1` values are not rewritten. Driver Live
+`focus.last_lap_status` names the validity of the completed lap's stored checkpoint (`invalid` is shown as "no valid
+time", never as a number).
+
+Rollback: a previous image runs against the migrated schema (the old writer stores `valid` rows, the old readers
+tolerate NULL times); the lap checkpoints it does not store while running stay gaps. Not part of this PR: lap
+checkpoint writer, agent protocol, fuel/VE algorithms, backfills.
+
 ## Session limits and SessionInfo binding (#20; implemented, synthetic and capture-derived verification only)
 
 **Fault.** A SessionInfo message carries no session identity. On every session change of a real LMU capture (2026-11-11) the new session's first scoring frame arrived 0.3-0.8 s *before* the first SessionInfo of that session, so the session row was created with the value still held from the previous session. A Race inherited the 10.5 (minutes) of the Qualifying, was never corrected, and the projected finish followed the current lap because the "end" lay behind the race clock. The same stale value also made `race_ran_its_course()` report a finished race for any later idle reset.
