@@ -84,6 +84,7 @@ class CaptureWriter:
         self._started_mono = None
         self.manifest_path = self.directory / f"{run_id}.manifest.json"
         self._manifest = None
+        self.manifest_lock_timeout_s = 5.0
         self._manifest_lock = threading.RLock()  # assembly and replacement of the manifest are one critical section
 
     # ---- producer side -------------------------------------------------------------------------------------------
@@ -296,8 +297,14 @@ class CaptureWriter:
                            "records": dict(f["counts"]), "first_seq": f["first_seq"], "last_seq": f["last_seq"]})
 
     def _finish_manifest(self, status, reason):
-        with self._manifest_lock:  # the worker may finish after close() gave up waiting: never two writers at once
+        # The worker may finish after close() gave up waiting: never two writers at once, and never wait unbounded.
+        if not self._manifest_lock.acquire(timeout=self.manifest_lock_timeout_s):
+            self.failure = self.failure or "manifest_write_error"
+            return False
+        try:
             return self._finish_manifest_locked(status, reason)
+        finally:
+            self._manifest_lock.release()
 
     def _finish_manifest_locked(self, status, reason):
         if self._manifest is None:

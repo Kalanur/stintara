@@ -24,6 +24,8 @@ _PATTERNS = (
     ("posix_home", re.compile(r"/(?:Users|home)/[^/\s]+")),
     ("posix_absolute_path", re.compile(r"(?<![\w.\-])/[^/\n]*/")),  # also paths that contain spaces
     ("rooted_single_component", re.compile(r"(?<![\w.\-])[/\\][^\s/\\]")),
+    ("steam2_id", re.compile(r"(?i)(?<![A-Za-z0-9])STEAM_[0-9]:[0-9]:[0-9]+")),
+    ("steam3_id", re.compile(r"\[[A-Za-z]:[0-9]:[0-9]+(?::[0-9]+)?\]|(?<![A-Za-z0-9])U:[0-9]:[0-9]+")),
     ("steam_id", re.compile(r"(?<!\d)(?:7656119\d{10}|7656120[0-2]\d{9})(?!\d)")),
 )
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)")  # letters and underscores may touch an address

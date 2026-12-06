@@ -52,6 +52,8 @@ class Engine:
         self._last_field = -1e18
         self._vehicles = []  # latest valid scoring vehicles of the current segment
         self._vehicles_mono = None
+        self.sampling_gap_s = gap_s  # the probe itself was not sampling (suspended process): no baseline spans it
+        self._last_process_mono = None
         self.max_scoring_age_s = gap_s  # older scoring can no longer be used to resolve the player
         self._info = None
         self._player = None
@@ -98,6 +100,10 @@ class Engine:
             self.stats["telemetry_inconsistent"] += 1
         data = snap.data
         records = []
+        if self._last_process_mono is not None and now - self._last_process_mono > self.sampling_gap_s:
+            self.rejections["sampling_gap"] += 1
+            records.extend(self.break_continuity(now, "sampling_gap"))
+        self._last_process_mono = now
 
         version = decode.game_version(data)
         events_raw = decode.generic_events(data)

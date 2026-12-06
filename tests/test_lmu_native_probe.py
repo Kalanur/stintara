@@ -7,6 +7,7 @@ import math
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1437,3 +1438,46 @@ def test_manifest_finalisation_is_serialised_between_close_and_a_late_worker(cap
     assert max(overlap) == 1  # never two manifest writers at the same time
     manifest = json.loads(next(capture_dir.glob("*.manifest.json")).read_text())
     assert manifest["status"] == "failed" and manifest["files"]
+
+
+def test_steam2_and_steam3_identifiers_are_redacted():
+    from tools.lmu_native_probe.privacy import looks_private
+    for text in ("STEAM_0:1:6172", "steam_1:0:12345", "[U:1:12345]", "Team [U:1:12345:2]", "U:1:12345"):
+        assert looks_private(text), text
+        assert decode.text(text.encode()) == "[redacted]", text
+        assert scan_record({"v": text}), text
+    for benign in ("Lap 1:23:45", "Pro/Am [GT3]", "U2 Racing", "Q:3 lap", "Team U:A"):
+        assert not looks_private(benign), benign
+
+
+def test_a_sampling_gap_breaks_lap_baselines():
+    w = World()
+    e = Engine(pseudo(), settle_s=0.0, gap_s=5.0)
+    drive(w, e, 20)
+    before = e.session.seg
+    w.info.mCurrentET += 0.2  # the game was paused while the probe process was suspended
+    records = e.process(BufferSource(w.image), 40.0)
+    assert e.session.seg == before + 1 and e.rejections["sampling_gap"] == 1
+    assert not [r for r in records if r["type"] == "event" and r.get("kind") == "lap_completed"]
+
+
+def test_manifest_lock_wait_is_bounded(capture_dir):
+    w = make_writer(capture_dir)
+    w.manifest_lock_timeout_s = 0.2
+    w.start()
+    w.submit(record(1))
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with w._manifest_lock:
+            held.set()
+            done.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    started = time.monotonic()
+    assert w.close(timeout=2.0) == "failed"
+    assert time.monotonic() - started < 3.0 and w.failure in ("writer_timeout", "manifest_write_error")
+    done.set()
+    holder.join(5)
