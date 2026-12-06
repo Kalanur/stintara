@@ -25,7 +25,7 @@ from .build import APP_VERSION, build_info, inject_build_label
 from .chain import CHAIN_COLUMNS, chain_joins, pop_chain
 from .domain import sample_due
 from .driver_live import focus_block
-from .fuel import fuel_report
+from .fuel import FUEL_FRESH_SECONDS, fuel_report
 from .interval_history import current_pairs
 from .interval_history import observe as observe_intervals
 from .lap_sensors import (
@@ -790,8 +790,9 @@ async def api_driver_live(slug: str) -> dict[str, Any]:
             SELECT ss.* FROM strategy_samples ss
             JOIN session_participants sp ON sp.id=ss.session_participant_id
             WHERE sp.session_id=$1 AND sp.driver_id=$2
+              AND ss.recorded_at > now() - make_interval(secs => $3)
             ORDER BY ss.recorded_at DESC LIMIT 1
-            """, session["id"], driver["id"]
+            """, session["id"], driver["id"], float(FUEL_FRESH_SECONDS)
         )
     participants = [dict(p) for p in participants]
     own = [p for p in participants if p["is_stintara_driver"]]
@@ -1068,16 +1069,44 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
                     await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
 
 
-async def store_strategy_sample(agent, session_id, payload):
+def verified_player_slot(state, source_epoch):
+    """The local vehicle id the agent's CURRENT scoring frame shows as its player vehicle, else None (#108).
+
+    A telemetry message carries no vehicle identity: the provider can only say "the player's car", and without a
+    player vehicle (garage, spectating, session transition, vehicle change) it may report another car or stale
+    values. Telemetry is therefore attributed only while the frame the agent just delivered names a player vehicle
+    that is part of that frame, and the telemetry comes from the same provider connection (source epoch) as that
+    frame. Two legacy agents without epochs (both None) stay comparable; one epoch present on one side only is not.
+    """
+    scoring = state.get("scoring") or {}
+    player = scoring.get("player_vehicle_id")
+    if type(player) is not int or source_epoch != state.get("scoring_epoch"):
+        return None
+    # Vehicle ids are >= 0 in the protocol, so -1 (no player) and None never name a vehicle of the frame.
+    return player if any(v.get("id") == player for v in scoring.get("vehicles") or []) else None
+
+
+# The participant is the verified player slot itself, never "the first participant of the driver": it must be bound to
+# this agent's driver, the driver must be bound exactly once in the session (#63), and the agent must still be an
+# enabled agent with an open observation of the session.
+STRATEGY_PARTICIPANT_SQL = """
+    SELECT sp.id FROM session_participants sp
+    WHERE sp.session_id=$1 AND sp.local_vehicle_id=$2 AND sp.driver_id=$3
+      AND (SELECT count(*) FROM session_participants same WHERE same.session_id=$1 AND same.driver_id=$3) = 1
+      AND EXISTS (SELECT 1 FROM session_observations o JOIN agents a ON a.id=o.agent_id
+                  WHERE o.session_id=$1 AND o.agent_id=$4 AND o.ended_at IS NULL AND a.enabled)"""
+
+
+async def store_strategy_sample(agent, session_id, payload, source_epoch=None):
     state = runtime[str(agent["id"])]
     now = time.monotonic()
     if not state.get("telemetry_valid", True) or not sample_due(state.get("last_sample_at"), now):
         return
+    slot = verified_player_slot(state, source_epoch)
+    if slot is None or agent["driver_id"] is None:
+        return          # fail closed: no verified own vehicle, no sample
     async with pool.acquire() as conn, conn.transaction():
-        participant = await conn.fetchval(
-            "SELECT id FROM session_participants WHERE session_id=$1 AND driver_id=$2 LIMIT 1",
-            session_id, agent["driver_id"],
-        )
+        participant = await conn.fetchval(STRATEGY_PARTICIPANT_SQL, session_id, slot, agent["driver_id"], agent["id"])
         if not participant:
             return
         # Database timestamp check also enforces sampling after reconnect/restart.
@@ -1223,9 +1252,14 @@ async def handle_message(agent, provider, kind, payload, source_epoch=None):
         if state.get("track_name") != state.get("persisted_track"):
             return
         elapsed = state.get("scoring", {}).get("session_time")
-        if elapsed is not None and payload.get("current_et") is not None and payload["current_et"] < elapsed - 2:
-            return
-        await store_strategy_sample(agent, session_id, payload)
+        if elapsed is not None and payload.get("current_et") is not None:
+            # The telemetry clock must sit in the window of the current scoring frame, the frame's age included. A
+            # message from before a session reset (ET far ahead of the restarted scoring clock) or delayed past it
+            # is dropped; a few seconds of skew between the two feeds are tolerated.
+            age = time.monotonic() - state.get("last_scoring_at", 0)
+            if not elapsed - 2 <= payload["current_et"] <= elapsed + age + 2:
+                return
+        await store_strategy_sample(agent, session_id, payload, source_epoch)
 
 
 @app.websocket("/ws/ingest")

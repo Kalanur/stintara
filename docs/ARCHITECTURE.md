@@ -432,6 +432,34 @@ LMU delivers real tyre and fuel telemetry only for the car the observing agent d
 
 **Performance.** `python -m tools.bench_lap_sensors` (10-car snapshot; 40 warm-up and 300 iterations; loopback PostgreSQL 17 in Docker on a desktop, so noisy: single runs varied by more than the differences below). Medians in ms, before (`8f0acdc`) / after: first insert 46 / 48-54, repeat by owner 46 / 39-45, repeat by observer 38 / 38-43, owner completion 40 / 47-54. No change beyond the noise is established; per snapshot the new path adds at most one unlocked read for the owner's car and, only when it actually changes a row, one short locked transaction.
 
+## Strategy sample provenance (#108; implemented, verified with synthetic PostgreSQL tests only)
+
+A telemetry message carries no vehicle identity: the provider can only say "the player's car". It is stored as a
+`strategy_samples` row only while all of the following hold, otherwise it is dropped (fail closed; nothing is
+inferred from names, a first participant or `LIMIT 1`):
+
+- the agent's current scoring frame (at most 15 s old, unchanged) names a player vehicle that is a vehicle of that
+  frame (no player while spectating, in the garage, in a session transition or after the car vanished);
+- the telemetry carries the same Pitwall connection generation (`source_epoch`) as that scoring frame; two agents
+  without epochs (legacy) stay comparable, an epoch on one side only does not;
+- the participant is the verified player slot itself, bound to the agent's driver, the driver is bound exactly once in
+  the session (#63), and the agent is enabled with an open observation of the session;
+- the existing telemetry-valid, sampling and track checks, and the telemetry clock inside the window of the current
+  scoring frame (not before it by more than 2 s, not ahead of it by more than its age plus 2 s).
+
+Consequences: after a vehicle change to a slot that was never bound to the driver, or while the player vehicle is lost,
+no samples are stored. If the unbound slot was only seen between two 1 Hz persistence points, returning to the bound
+vehicle resumes them; once the persistence has bound the new slot too, the driver is bound twice (#63) and no samples are
+stored for the rest of that session (fail closed, the same ambiguity the public listings already treat as unverified). The Driver Live `strategy` block shows only a sample
+of the last 15 s (`FUEL_FRESH_SECONDS`), so a stored older sample is never presented as live telemetry. Stored
+samples are not deleted or corrected.
+
+Limits (not verified in the field): the provider's behaviour without a player vehicle is known only from its reference
+code. Telemetry delayed across a player change cannot be distinguished by the server because messages have no vehicle
+identity; the 15 s freshness, the ET lower bound and the epoch check bound but do not exclude this. A complete solution
+would need a vehicle identity or lap-start marker in the telemetry message (agent/protocol change, not part of #108).
+Pre-race capacity/energy fields still read the latest stored sample of the unambiguous own participant.
+
 ## Session limits and SessionInfo binding (#20; implemented, synthetic and capture-derived verification only)
 
 **Fault.** A SessionInfo message carries no session identity. On every session change of a real LMU capture (2026-11-11) the new session's first scoring frame arrived 0.3-0.8 s *before* the first SessionInfo of that session, so the session row was created with the value still held from the previous session. A Race inherited the 10.5 (minutes) of the Qualifying, was never corrected, and the projected finish followed the current lap because the "end" lay behind the race clock. The same stale value also made `race_ran_its_course()` report a finished race for any later idle reset.
