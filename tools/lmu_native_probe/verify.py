@@ -1,6 +1,7 @@
 """Offline integrity and privacy verification of a capture directory (no network, read-only)."""
 import gzip
 import json
+import re
 import zlib
 from pathlib import Path
 
@@ -8,6 +9,9 @@ from .capture import FORMAT, FORMAT_VERSION, sha256_file
 from .privacy import scan_record
 
 MAX_FINDINGS = 50
+_TRUNCATED = object()  # unique marker: no decoded JSON value can ever equal it
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_UNSEQUENCED = ("header", "footer")
 
 
 def _strict_object(pairs):
@@ -21,20 +25,23 @@ def _strict_object(pairs):
 
 
 def _read_lines(path, tolerant=False):
-    """Yield ``(record, byte_count)``; ``(None, 0)`` marks a truncated tail. With ``tolerant`` a truncated gzip tail (crash) ends iteration instead of raising."""
+    """Yield ``(record, byte_count)``; ``(_TRUNCATED, 0)`` marks a truncated tail.
+
+    With ``tolerant`` a truncated gzip tail (crash) ends iteration instead of raising.
+    """
     with gzip.open(path, "rb") as handle:
         while True:
             try:
                 line = handle.readline()
             except (EOFError, zlib.error, OSError):
                 if tolerant:
-                    yield None, 0
+                    yield _TRUNCATED, 0
                     return
                 raise
             if not line:
                 return
             if tolerant and not line.endswith(b"\n"):
-                yield None, 0
+                yield _TRUNCATED, 0
                 return
             yield json.loads(line, object_pairs_hook=_strict_object), len(line)
 
@@ -49,8 +56,16 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
         if text not in result["problems"]:
             result["problems"].append(text)
 
-    if expected and expected.get("sha256") and sha256_file(path) != expected["sha256"]:
-        problem("sha256_mismatch")
+    if expected is not None and not tolerant:
+        digest = expected.get("sha256")
+        if not isinstance(digest, str) or not _SHA256_HEX.fullmatch(digest):
+            problem("missing_or_invalid_sha256")  # a closed capture always carries its checksum
+        else:
+            try:
+                if sha256_file(path) != digest:
+                    problem("sha256_mismatch")
+            except OSError:
+                problem("unreadable:OSError")
     counts = {}
     measured_bytes = 0
     last_seq = prev_seq
@@ -58,7 +73,7 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
     truncated = False
     try:
         for record, size in _read_lines(path, tolerant):
-            if record is None:
+            if record is _TRUNCATED:
                 truncated = True
                 break
             result["records"] += 1
@@ -67,12 +82,19 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
                 problem("record_not_an_object")
                 continue
             kind = record.get("type")
+            if not isinstance(kind, str):
+                problem("record_type_invalid")
+                continue
             counts[kind] = counts.get(kind, 0) + 1
             if result["records"] == 1:
                 header = record
             footer = record if kind == "footer" else footer
             seq = record.get("seq")
-            if seq is not None:
+            if seq is None and kind not in _UNSEQUENCED and result["records"] > 1:
+                problem("missing_sequence")  # every producer record carries a sequence number
+            elif seq is not None and (not isinstance(seq, int) or isinstance(seq, bool) or seq < 1):
+                problem("sequence_invalid")
+            elif seq is not None:
                 result["seq_records"] += 1
                 if seq <= last_seq:
                     problem("seq_not_increasing")  # also catches a restart of the numbering in a later file
@@ -82,7 +104,7 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
             findings = scan_record(record)
             if findings and len(result["privacy_findings"]) < MAX_FINDINGS:
                 result["privacy_findings"].extend(f"{where}:{what}" for where, what in findings)
-    except (OSError, EOFError, zlib.error, ValueError) as exc:
+    except Exception as exc:  # a verifier reports malformed input, it never raises on it
         problem(f"unreadable:{type(exc).__name__}")
     result["last_seq"] = last_seq
     if result["privacy_findings"]:
@@ -102,7 +124,10 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
         if (footer.get("first_seq"), footer.get("last_seq")) != measured:
             problem("footer_sequence_mismatch")
     if expected and footer is not None:
-        size = path.stat().st_size
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = None
         measured_last = result["last_seq"] if result["first_seq"] is not None else None
         checks = {"records": counts, "first_seq": result["first_seq"], "last_seq": measured_last,
                   "bytes_compressed": size,
@@ -173,7 +198,16 @@ def verify_directory(directory):
             run["status"] = "unclean_abort"  # the process ended without finalising the manifest
         prev_seq = 0
         decoded = seq_decoded = max_seq = 0
-        for entry in manifest.get("files", []):
+        entries = manifest.get("files", [])
+        if not isinstance(entries, list):
+            run["ok"] = False
+            run["problems"] = run.get("problems", []) + ["files_invalid"]
+            entries = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                run["ok"] = False
+                run["files"].append({"name": "<invalid>", "ok": False, "problems": ["file_entry_invalid"]})
+                continue
             name = entry.get("name")
             if not _plain_capture_name(name):  # never follow absolute, UNC, drive-qualified or nested names
                 run["ok"] = False

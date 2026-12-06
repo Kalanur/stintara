@@ -1286,3 +1286,43 @@ def test_finding_paths_never_echo_private_keys():
     steam = "7656119" + "0000012345"
     findings = scan_record({steam: 1, "fine": {"x": 1}})
     assert findings and all(steam not in where for where, _ in findings)
+
+
+def test_verifier_rejects_null_tails_missing_checksums_and_sequences(capture_dir):
+    from tools.lmu_native_probe.verify import verify_file
+    private = chr(47) + "srv" + chr(47) + "private" + chr(47) + "x"
+    header = {"type": "header", "format": "stintara-lmu-native-capture", "format_version": 1}
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    path = capture_dir / "x.jsonl.gz"
+    write_capture(path, [header, {"type": "event", "seq": 1}])
+    with gzip.open(path, "ab") as handle:
+        handle.write(b"null\n" + json.dumps({"type": "event", "seq": 2, "note": private}).encode() + b"\n")
+    result = verify_file(path)
+    assert not result["ok"] and "record_not_an_object" in result["problems"] and result["privacy_findings"]
+    write_capture(path, [header, {"type": "event"}, {"type": "event", "seq": True}, {"type": "event", "seq": 0}])
+    problems = verify_file(path)["problems"]
+    assert "missing_sequence" in problems and "sequence_invalid" in problems
+    for hostile in ({"type": []}, {"type": "event", "seq": "1"}, {"type": "event", "seq": [1]}):
+        write_capture(path, [header, hostile])
+        assert not verify_file(path)["ok"]  # reported, never raised
+    write_capture(path, [header])
+    assert "missing_or_invalid_sha256" in verify_file(path, expected={"records": {}})["problems"]
+    assert "missing_or_invalid_sha256" in verify_file(path, expected={"sha256": "nothex"})["problems"]
+
+
+def test_verify_directory_reports_malformed_manifests_without_raising(capture_dir):
+    _plain_run(capture_dir)
+    (manifest_path,) = capture_dir.glob("*.manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    for bad in (dict(manifest, files=None), dict(manifest, files=[None]), dict(manifest, files="x")):
+        manifest_path.write_text(json.dumps(bad))
+        assert not verify_directory(capture_dir)["directory_ok"]
+    entries = manifest["files"]
+    for removed in ("sha256",):
+        stripped = [{k: v for k, v in e.items() if k != removed} for e in entries]
+        manifest_path.write_text(json.dumps(dict(manifest, files=stripped)))
+        for sidecar in capture_dir.glob("*.meta.json"):
+            meta = json.loads(sidecar.read_text())
+            meta.pop(removed, None)
+            sidecar.write_text(json.dumps(meta))
+        assert not verify_directory(capture_dir)["directory_ok"]
