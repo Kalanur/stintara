@@ -84,6 +84,7 @@ class CaptureWriter:
         self._started_mono = None
         self.manifest_path = self.directory / f"{run_id}.manifest.json"
         self._manifest = None
+        self._manifest_lock = threading.RLock()  # assembly and replacement of the manifest are one critical section
 
     # ---- producer side -------------------------------------------------------------------------------------------
     def start(self):
@@ -275,8 +276,9 @@ class CaptureWriter:
         self.bytes_compressed_closed += size
         self.files.append(entry)
         self._file = None
-        self._manifest["files"] = list(self.files)
-        _atomic_json(self.manifest_path, self._manifest)
+        with self._manifest_lock:
+            self._manifest["files"] = list(self.files)
+            _atomic_json(self.manifest_path, self._manifest)
 
     def _abandon_file(self):
         """After a write error: release the handle best-effort; the ``.partial`` file stays for inspection."""
@@ -294,6 +296,10 @@ class CaptureWriter:
                            "records": dict(f["counts"]), "first_seq": f["first_seq"], "last_seq": f["last_seq"]})
 
     def _finish_manifest(self, status, reason):
+        with self._manifest_lock:  # the worker may finish after close() gave up waiting: never two writers at once
+            return self._finish_manifest_locked(status, reason)
+
+    def _finish_manifest_locked(self, status, reason):
         if self._manifest is None:
             return True
         elapsed = max(1e-9, self._clock() - self._started_mono)

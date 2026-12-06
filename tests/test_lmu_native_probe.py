@@ -1397,3 +1397,43 @@ def test_late_write_error_after_close_timeout_still_refreshes_the_manifest(captu
     assert manifest["status"] == "failed" and manifest["stop_reason"] == "disk_full"
     assert manifest["files"] and manifest["files"][0]["status"] == "aborted"
     assert manifest["drops_total"] >= 1
+
+
+def test_manifest_finalisation_is_serialised_between_close_and_a_late_worker(capture_dir, monkeypatch):
+    from tools.lmu_native_probe import capture as cap
+    release = threading.Event()
+    inside, overlap = [0], []
+
+    class FailsLate:
+        def __init__(self, path, mode):
+            self._f = open(path, mode)
+
+        def write(self, data):
+            release.wait(5)
+            raise OSError(28, "No space left on device")
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+    real = cap._atomic_json
+
+    def observed(path, payload):
+        if str(path).endswith(".manifest.json"):
+            inside[0] += 1
+            overlap.append(inside[0])
+            release.set()  # let the worker race the caller's own manifest write
+            threading.Event().wait(0.2)
+            real(path, payload)
+            inside[0] -= 1
+        else:
+            real(path, payload)
+
+    w = make_writer(capture_dir, opener=FailsLate)
+    w.start()
+    w.submit(record(1))
+    monkeypatch.setattr(cap, "_atomic_json", observed)
+    assert w.close(timeout=0.3) == "failed"
+    w._thread.join(5)
+    assert max(overlap) == 1  # never two manifest writers at the same time
+    manifest = json.loads(next(capture_dir.glob("*.manifest.json")).read_text())
+    assert manifest["status"] == "failed" and manifest["files"]
