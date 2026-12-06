@@ -1353,3 +1353,20 @@ def test_verifier_rejects_invalid_status_and_inconsistent_drops_and_deep_nesting
     sidecar.write_text("[" * 5000 + "]" * 5000)
     assert not verify_directory(capture_dir)["directory_ok"]
     assert not verify_file(next(capture_dir.glob("*.jsonl.gz")), expected=[])["ok"]
+
+
+def test_rejected_footer_fails_the_run_instead_of_reporting_a_complete_capture(capture_dir, monkeypatch):
+    from tools.lmu_native_probe import capture as capture_module
+    real = capture_module.scan_record
+    monkeypatch.setattr(capture_module, "scan_record",
+                        lambda rec: [("$", "forced")] if rec.get("type") == "footer" else real(rec))
+    w = make_writer(capture_dir)
+    w.start()
+    w.submit(record(1))
+    status = w.close()
+    assert status == "failed" and w.failure == "write_error"
+    manifest = json.loads(next(capture_dir.glob("*.manifest.json")).read_text())
+    assert manifest["status"] == "failed"
+    assert not [f for f in manifest["files"] if f["status"] == "complete"]
+    (run,) = verify_directory(capture_dir)["runs"]
+    assert run["status"] == "failed" and all(f["status"] == "aborted" for f in run["files"])

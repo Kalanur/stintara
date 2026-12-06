@@ -254,7 +254,8 @@ class CaptureWriter:
         f = self._file
         footer = {"type": "footer", "records": dict(f["counts"]), "first_seq": f["first_seq"],
                   "last_seq": f["last_seq"], "drops_total": sum(self.drops.values()), "drops": dict(self.drops)}
-        self._write(footer)
+        if not self._write(footer):  # a file without its footer is never presented as a complete capture
+            raise OSError("footer_rejected")
         f["gz"].close()
         f["raw"].flush()
         os.fsync(f["raw"].fileno())
