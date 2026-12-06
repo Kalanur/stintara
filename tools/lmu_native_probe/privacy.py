@@ -99,7 +99,12 @@ def looks_private(text):
 
 
 def _safe_key(key):
-    return key if isinstance(key, str) and len(key) <= 64 and re.fullmatch(r"[A-Za-z0-9_]+", key) else "<key>"
+    """A key is echoed into finding paths only when it is plain and itself passes every privacy pattern."""
+    if not (isinstance(key, str) and len(key) <= 64 and re.fullmatch(r"[A-Za-z0-9_]+", key)):
+        return "<key>"
+    probe = []
+    _scan_string(key, "", probe)
+    return "<key>" if probe else key
 
 
 def scan_record(record, path="$"):

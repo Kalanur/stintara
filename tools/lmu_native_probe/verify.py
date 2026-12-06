@@ -10,25 +10,33 @@ from .privacy import scan_record
 MAX_FINDINGS = 50
 
 
+def _strict_object(pairs):
+    """Reject duplicate members: json.loads would silently keep only the last value and hide the earlier one."""
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError("duplicate_member")
+        seen[key] = value
+    return seen
+
+
 def _read_lines(path, tolerant=False):
-    """Yield parsed records. With ``tolerant`` a truncated gzip tail (crash) ends iteration instead of raising."""
+    """Yield ``(record, byte_count)``; ``(None, 0)`` marks a truncated tail. With ``tolerant`` a truncated gzip tail (crash) ends iteration instead of raising."""
     with gzip.open(path, "rb") as handle:
         while True:
             try:
                 line = handle.readline()
             except (EOFError, zlib.error, OSError):
                 if tolerant:
-                    yield {"__truncated__": True}
+                    yield None, 0
                     return
                 raise
             if not line:
                 return
             if tolerant and not line.endswith(b"\n"):
-                yield {"__truncated__": True}
+                yield None, 0
                 return
-            record = json.loads(line)
-            record["__bytes__"] = len(line)
-            yield record
+            yield json.loads(line, object_pairs_hook=_strict_object), len(line)
 
 
 def verify_file(path, expected=None, tolerant=False, prev_seq=0):
@@ -49,12 +57,15 @@ def verify_file(path, expected=None, tolerant=False, prev_seq=0):
     header = footer = None
     truncated = False
     try:
-        for record in _read_lines(path, tolerant):
-            if record.get("__truncated__"):
+        for record, size in _read_lines(path, tolerant):
+            if record is None:
                 truncated = True
                 break
             result["records"] += 1
-            measured_bytes += record.pop("__bytes__", 0)
+            measured_bytes += size
+            if not isinstance(record, dict):
+                problem("record_not_an_object")
+                continue
             kind = record.get("type")
             counts[kind] = counts.get(kind, 0) + 1
             if result["records"] == 1:
@@ -110,7 +121,11 @@ def _plain_capture_name(name):
 
 
 def _load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_strict_object)
+
+
+def _metadata_findings(document):
+    return [f"{where}:{what}" for where, what in scan_record(document)][:MAX_FINDINGS]
 
 
 def _count(value):
@@ -136,11 +151,24 @@ def verify_directory(directory):
     report = {"directory_ok": True, "runs": [], "orphans": []}
     listed = set()
     for manifest_path in sorted(directory.glob("*.manifest.json")):
-        manifest = _load(manifest_path)
+        try:
+            manifest = _load(manifest_path)
+        except (OSError, ValueError):
+            manifest = None
+        if not isinstance(manifest, dict):
+            report["runs"].append({"run_id": None, "status": None, "ok": False, "files": [],
+                                   "problem": "manifest_unreadable_or_not_an_object"})
+            listed.add(manifest_path.name)
+            continue
         run = {"run_id": manifest.get("run_id"), "status": manifest.get("status"), "ok": True, "files": []}
         if manifest.get("format") != FORMAT or manifest.get("format_version") != FORMAT_VERSION:
             run["ok"] = False
             run["problem"] = "unknown_format"
+        leaks = _metadata_findings(manifest)
+        if leaks:
+            run["ok"] = False
+            run["problems"] = ["privacy_findings_in_manifest"]
+            run["privacy_findings"] = leaks
         if manifest.get("status") == "running":
             run["status"] = "unclean_abort"  # the process ended without finalising the manifest
         prev_seq = 0
@@ -167,7 +195,21 @@ def verify_directory(directory):
                     result["problems"].append("missing_sidecar")
                 else:
                     listed.add(sidecar.name)
-                    meta = _load(sidecar)
+                    try:
+                        meta = _load(sidecar)
+                    except (OSError, ValueError):
+                        meta = {"unreadable": True}
+                        result["ok"] = False
+                        result["problems"].append("sidecar_unreadable")
+                    if not isinstance(meta, dict):
+                        meta = {}
+                        result["ok"] = False
+                        result["problems"].append("sidecar_not_an_object")
+                    leaks = _metadata_findings(meta)
+                    if leaks:
+                        result["ok"] = False
+                        result["problems"].append("privacy_findings_in_sidecar")
+                        result["privacy_findings"] = leaks
                     for key in ("sha256", "bytes_compressed", "bytes_uncompressed", "records", "first_seq",
                                 "last_seq"):
                         if meta.get(key) != entry.get(key):
@@ -183,11 +225,20 @@ def verify_directory(directory):
             problems = _reconcile(manifest, decoded, seq_decoded, max_seq)
             if problems:
                 run["ok"] = False
-                run["problems"] = problems
+                run["problems"] = run.get("problems", []) + problems
         listed.add(manifest_path.name)
         report["runs"].append(run)
     for path in sorted(directory.iterdir()) if directory.exists() else []:
-        if not path.is_file() or path.name in listed or path.name.endswith((".tmp", ".meta.json")):
+        if not path.is_file() or path.name in listed or path.name.endswith(".tmp"):
+            continue
+        if path.name.endswith(".meta.json"):  # an unlisted sidecar is still scanned like any other metadata
+            try:
+                leaks = _metadata_findings(_load(path))
+            except (OSError, ValueError):
+                leaks = ["unreadable"]
+            report["orphans"].append({"name": path.name, "status": "unlisted_sidecar", "ok": not leaks,
+                                      "problems": ["privacy_findings_in_sidecar"] if leaks else [],
+                                      "privacy_findings": leaks})
             continue
         if path.name.endswith(".jsonl.gz.partial"):
             result = verify_file(path, None, tolerant=True)

@@ -1229,3 +1229,60 @@ def test_ipv6_substrings_keys_tuples_and_oversized_strings_fail_closed():
         started = time.perf_counter()
         scan_record({"v": hostile})
         assert time.perf_counter() - started < 1.0
+
+
+def _plain_run(capture_dir):
+    w = make_writer(capture_dir)
+    w.start()
+    for i in range(3):
+        w.submit(record(i))
+    assert w.close() == "complete"
+    return w
+
+
+def test_verify_scans_metadata_duplicates_and_bookkeeping_names(capture_dir):
+    private = chr(47) + "srv" + chr(47) + "private" + chr(47) + "x"
+    steam = "7656119" + "0000012345"
+    _plain_run(capture_dir)
+    (manifest_path,) = capture_dir.glob("*.manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    assert verify_directory(capture_dir)["directory_ok"]
+    manifest_path.write_text(json.dumps(dict(manifest, note=private)))
+    assert not verify_directory(capture_dir)["directory_ok"]
+    manifest_path.write_text(json.dumps(manifest))
+    (sidecar,) = list(capture_dir.glob("*.meta.json"))[:1]
+    meta = json.loads(sidecar.read_text())
+    sidecar.write_text(json.dumps(dict(meta, note=steam)))
+    report = verify_directory(capture_dir)
+    assert not report["directory_ok"]
+    sidecar.write_text(json.dumps(meta))
+    assert verify_directory(capture_dir)["directory_ok"]
+    stray = capture_dir / "stray.jsonl.gz.meta.json"
+    stray.write_text(json.dumps({"note": private}))
+    report = verify_directory(capture_dir)
+    assert not report["directory_ok"] and any(o["status"] == "unlisted_sidecar" for o in report["orphans"])
+    stray.unlink()
+    manifest_path.write_text('{"status": "complete", "status": "x"}')  # duplicate member
+    assert not verify_directory(capture_dir)["directory_ok"]
+
+
+def test_verify_scans_duplicate_members_and_reserved_names_in_records(capture_dir):
+    private = chr(47) + "srv" + chr(47) + "private" + chr(47) + "x"
+    header = {"type": "header", "format": "stintara-lmu-native-capture", "format_version": 1}
+    duplicate = (b'{"type": "event", "seq": 1, "note": "' + private.encode() + b'", "note": "safe"}\n')
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    path = capture_dir / "dup.jsonl.gz"
+    with gzip.open(path, "wb") as handle:
+        handle.write(json.dumps(header).encode() + b"\n" + duplicate)
+    from tools.lmu_native_probe.verify import verify_file
+    assert not verify_file(path)["ok"]
+    for name in ("__bytes__", "__truncated__"):
+        write_capture(path, [header, {"type": "event", "seq": 1, name: private}])
+        result = verify_file(path)
+        assert not result["ok"] and result["privacy_findings"], name
+
+
+def test_finding_paths_never_echo_private_keys():
+    steam = "7656119" + "0000012345"
+    findings = scan_record({steam: 1, "fine": {"x": 1}})
+    assert findings and all(steam not in where for where, _ in findings)
