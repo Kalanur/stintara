@@ -30,12 +30,11 @@ from .interval_history import current_pairs
 from .interval_history import observe as observe_intervals
 from .lap_sensors import (
     accepted_sensors,
-    checkpoint_compatible,
-    completion_updates,
     observe_crossing,
     owns_sensor_fields,
 )
-from .lap_times import positive_finite_sql, scoring_time, valid_pace_times
+from .lap_times import effective_status, positive_finite_sql, scoring_time, valid_pace_times
+from .lap_timing import forget_discontinuities, initial_group, observe_lap, plan_amendment
 from .lifecycle import end_observation, expire_observations, resolve_session
 from .lmu_resources import energy_diagnostics, lmu_resources, pit_settings
 from .migrations import migrate_sample_ids
@@ -585,6 +584,11 @@ def spectator_participants(rows, session_id, live, states, now, session_type=Non
                                   snap.get("wheels"),
                                   (snap.get("damage") or {}).get("dent_severity"))
         p.update(status)
+        if "sector_lap_time" in p:      # validity of the lap the sectors belong to; its time is not repeated here
+            time_value = p.pop("sector_lap_time")
+            if p["sector_lap_number"] is not None:
+                p["sector_lap_status"] = effective_status({"lap_time": time_value,
+                                                           "lap_time_status": p["sector_lap_status"]})
     project_timing(participants, session_type)
     for p in participants:
         p.pop("history_interval", None)     # internal evidence for project_timing, not part of the API
@@ -614,10 +618,11 @@ async def api_session_live(session_id: UUID) -> dict[str, Any]:
                    p.pitstops, p.finish_status, p.has_telemetry, pit.last_pit_lap,
                    p.gap_to_leader, p.laps_behind_leader,
                    lap.lap_number AS sector_lap_number, lap.sector1, lap.sector2, lap.sector3,
+                   lap.lap_time AS sector_lap_time, lap.lap_time_status AS sector_lap_status,
                    lap.compound_front, lap.tyre_snapshot, lap.damage AS lap_damage
             FROM session_participants p LEFT JOIN drivers d ON d.id=p.driver_id
             LEFT JOIN LATERAL (
-                SELECT lap_number,sector1,sector2,sector3,compound_front,
+                SELECT lap_number,lap_time,lap_time_status,sector1,sector2,sector3,compound_front,
                        tyre_snapshot,damage FROM laps
                 WHERE session_participant_id=p.id AND lap_number > 0
                 ORDER BY lap_number DESC LIMIT 1
@@ -706,7 +711,7 @@ async def api_participant_strategy(session_id: UUID, participant_id: UUID,
                                     session_id, participant_id, *window.args())
         if not context:
             raise HTTPException(404, "session participant not found")
-        laps = await conn.fetch("""SELECT lap_number,lap_time,lap_time_status,fuel_remaining_l,pitstops,in_pits,energy_remaining_fraction
+        laps = await conn.fetch("""SELECT lap_number,lap_time,lap_time_status,fuel_remaining_l,pitstops,in_pits,energy_remaining_fraction,finish_status
             FROM laps WHERE session_participant_id=$1 ORDER BY lap_number""", participant_id)
         row = await conn.fetchrow("""SELECT * FROM strategy_samples WHERE session_participant_id=$1
             ORDER BY recorded_at DESC,id DESC LIMIT 1""", participant_id)
@@ -769,7 +774,7 @@ async def api_driver_prerace(
                 WHERE session_id=$1 AND driver_id=$2 LIMIT 2""", session["id"], driver["id"])
             if len(own) == 1:
                 laps = await conn.fetch("""SELECT lap_number,lap_time,lap_time_status,fuel_remaining_l,pitstops,in_pits,
-                    energy_remaining_fraction FROM laps WHERE session_participant_id=$1 ORDER BY lap_number""",
+                    energy_remaining_fraction,finish_status FROM laps WHERE session_participant_id=$1 ORDER BY lap_number""",
                                         own[0]["id"])
                 sample = await conn.fetchrow("""SELECT fuel_capacity_l,energy_available,energy_kind,energy_history,
                     energy_current_fraction FROM strategy_samples WHERE session_participant_id=$1
@@ -929,7 +934,8 @@ async def current_or_create_session(agent, payload, *, changed=False, source_epo
             state[key] = resolution_state[key]
     if session_id != state.get("session_id"):
         for key in ("last_sample_at", "last_persisted_scoring", "scoring", "snapshots", "snapshots_at",
-                    "participant_index", "lap_crossings", "interval_history", "interval_pairs"):
+                    "participant_index", "lap_crossings", "lap_et_memory", "lap_conflicts",
+                    "interval_history", "interval_pairs"):
             state.pop(key, None)
     state["session_id"] = session_id
     if session_id:
@@ -1019,43 +1025,53 @@ INSERT_LAP_SQL = """
         id,session_participant_id,lap_number,position,lap_time,sector1,sector2,sector3,
         gap_to_leader,gap_ahead,fuel_remaining_l,fuel_capacity_l,compound_front,compound_rear,
         tyre_remaining_fl,tyre_remaining_fr,tyre_remaining_rl,tyre_remaining_rr,in_pits,pitstops,finish_status,has_telemetry,tyre_snapshot,damage,
-        energy_remaining_fraction)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25)
+        energy_remaining_fraction,lap_time_status,lap_completed_et)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25,
+        $26,$27)
     ON CONFLICT(session_participant_id,lap_number) DO NOTHING
 """
 
 
-async def complete_lap_sensors(conn, participant_id, lap_no, snapshot, accepted):
-    """Owner checkpoint for a lap another observer already stored: fill only what is missing or unusable.
+STORED_LAP_SQL = """SELECT lap_number,lap_time,lap_time_status,sector1,sector2,sector3,pitstops,has_telemetry,
+    tyre_snapshot,fuel_remaining_l,fuel_capacity_l FROM laps WHERE session_participant_id=$1 AND lap_number"""
 
-    The row is locked, so concurrent writers serialise; the decision is made on the locked values. Only a
-    checkpoint describing the same lap record (time, sectors, stop counter) may complete it; nothing but the
-    player-only columns is touched, a valid stored value is never replaced and nothing is set to NULL.
-    Repeating the same checkpoint changes nothing.
+
+def count_lap_conflict(state, participant_id, lap_no, kind):
+    """One log line per lap and kind of conflict (no values), however often the frozen snapshot repeats."""
+    seen = state.setdefault("lap_conflicts", set())
+    if (participant_id, lap_no, kind) not in seen:
+        seen.add((participant_id, lap_no, kind))
+        logger.info("lap timing conflict: %s", kind)
+
+
+async def amend_lap(conn, participant_id, lap_no, row, snapshot, proven, accepted, state):
+    """A further snapshot of a stored lap: upgrade the timing group and complete missing sensor values (lap_timing).
+
+    `row` is an unlocked read. Only if it leaves something to change is the row locked, so concurrent writers
+    serialise; both decisions are then made on the locked values and written in one statement. Nothing else is
+    touched, a valid stored value is never replaced and the checkpoint context stays with its first writer.
+    Returns whether the snapshot's sensor values are held by the row.
     """
-    select = """SELECT lap_time,sector1,sector2,sector3,pitstops,tyre_snapshot,
-        fuel_remaining_l,fuel_capacity_l FROM laps WHERE session_participant_id=$1 AND lap_number=$2"""
-    # Steady state (the owner repeats a frozen snapshot every second): a complete row never changes again, because
-    # valid values are never replaced, so an unlocked read may conclude "nothing to do" without a transaction.
-    row = await conn.fetchrow(select, participant_id, lap_no)
-    if row is None or not checkpoint_compatible(row, snapshot):
-        return False
-    if not completion_updates(row, accepted):
-        return True      # compatible and already holding valid values for everything accepted
-    async with conn.transaction():
-        row = await conn.fetchrow(select + " FOR UPDATE", participant_id, lap_no)
-        if row is None or not checkpoint_compatible(row, snapshot):
-            return False
-        updates = completion_updates(row, accepted)
-        if not updates:
-            return True
-        # Column names come from the fixed set in completion_updates; values are bound parameters.
-        sets = ",".join(f"{name}=${i}" + ("::jsonb" if name == "tyre_snapshot" else "")
-                        for i, name in enumerate(updates, 3))
-        await conn.execute(f"UPDATE laps SET {sets},has_telemetry=true WHERE session_participant_id=$1 AND lap_number=$2",
-                           participant_id, lap_no, *updates.values())
-        await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", participant_id)
-        return True
+    updates, compatible, conflict = plan_amendment(row, snapshot, proven, accepted)
+    if updates:
+        async with conn.transaction():
+            row = await conn.fetchrow(STORED_LAP_SQL + "=$2 FOR UPDATE", participant_id, lap_no)
+            if row is None:
+                return False
+            updates, compatible, conflict = plan_amendment(row, snapshot, proven, accepted)
+            if updates:
+                # Column names come from the fixed sets in lap_timing and completion_updates; values are bound.
+                sets = [f"{name}=${i}" + ("::jsonb" if name == "tyre_snapshot" else "")
+                        for i, name in enumerate(updates, 3)]
+                if compatible:
+                    sets.append("has_telemetry=true")
+                await conn.execute(f"UPDATE laps SET {','.join(sets)} WHERE session_participant_id=$1 AND lap_number=$2",
+                                   participant_id, lap_no, *updates.values())
+                if compatible:
+                    await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", participant_id)
+    if conflict:
+        count_lap_conflict(state, participant_id, lap_no, conflict)
+    return compatible
 
 
 async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: dict[str, Any],
@@ -1066,6 +1082,8 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
     # Lap-start evidence only counts when scoring and this snapshot come from the same Pitwall connection (#59).
     same_source = source_epoch is not None and source_epoch == state.get("scoring_epoch")
     player_slot = state.get("scoring", {}).get("player_vehicle_id")
+    # Completion clocks seen by this agent on this provider connection; without a shared epoch nothing is proven.
+    lap_memory = state.setdefault("lap_et_memory", {}) if same_source else None
     async with pool.acquire() as conn:
         # An agent's driver must map to exactly one participant of the session; a duplicate (stale player_vehicle_id)
         # makes every own-car claim ambiguous, so sensor values stay unknown (fail closed, nothing is re-assigned).
@@ -1091,34 +1109,42 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
             await conn.execute("""UPDATE session_participants SET pitstops=GREATEST(pitstops,$2),finish_status=$3
                 WHERE id=$1""", p["id"], d.get("num_pitstops", 0), d.get("finish_status", 0))
             lap_no = int(d.get("total_laps") or 0)
-            if lap_no <= 0 or not d.get("last_lap_time") or d["last_lap_time"] <= 0:
+            proven = lap_memory is not None and observe_lap(lap_memory, local_id, d)
+            if lap_no <= 0:
                 continue
+            # Every completed lap is a checkpoint, with or without a valid time (#101).
+            stored = {r["lap_number"]: r for r in await conn.fetch(
+                STORED_LAP_SQL + " IN ($2,$2-1)", p["id"], lap_no)}
+            if lap_no in stored:
+                if (proven or telemetry) and await amend_lap(
+                        conn, p["id"], lap_no, stored[lap_no], d, proven, accepted, state) and not p["has_telemetry"]:
+                    await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
+                continue
+            timed = initial_group(d, proven, stored.get(lap_no - 1))
             wheels = accepted["wheels"] or [{}, {}, {}, {}]
             fuel = accepted["fuel"] or (None, None)
             raw_telemetry = bool(d.get("has_telemetry", False))   # damage keeps its experimental, unchanged handling
             # LMU mWear is tread remaining: 1.0=new, 0.0=destroyed. Preserve that explicit meaning.
             # Participant has_telemetry: trusted own-agent sensor values were persisted (never reset, not a freshness
             # flag). It is set only after a checkpoint was actually stored or completed, in the same transaction.
-            persisted = False
             async with conn.transaction():
                 status = await conn.execute(
                     INSERT_LAP_SQL,
-                    uuid7(), p["id"], lap_no, d.get("position"), d.get("last_lap_time"),
-                    d.get("last_sector1"), d.get("last_sector2"), d.get("last_sector3"), d.get("gap_to_leader"),
+                    uuid7(), p["id"], lap_no, d.get("position"), timed["lap_time"],
+                    timed["sector1"], timed["sector2"], timed["sector3"], d.get("gap_to_leader"),
                     d.get("gap_ahead"), fuel[0], fuel[1],
                     d.get("tire_compound_front_name"), d.get("tire_compound_rear_name"),
                     wheels[0].get("remaining"), wheels[1].get("remaining"), wheels[2].get("remaining"), wheels[3].get("remaining"),
                     bool(d.get("in_pits", False)), d.get("num_pitstops", 0), d.get("finish_status", 0), telemetry,
                     json.dumps(wheels) if accepted["wheels"] else None,
                     json.dumps(d.get("damage")) if raw_telemetry else None,
-                    checkpoint_energy(state, local_id),
+                    checkpoint_energy(state, local_id), timed["lap_time_status"], timed["lap_completed_et"],
                 )
                 if status.endswith(" 1") and telemetry:
                     await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
-                    persisted = True
-            if status.endswith(" 0") and telemetry:
-                persisted = await complete_lap_sensors(conn, p["id"], lap_no, d, accepted)
-                if persisted and not p["has_telemetry"]:
+            if status.endswith(" 0") and (proven or telemetry):      # another observer stored the lap meanwhile
+                row = await conn.fetchrow(STORED_LAP_SQL + "=$2", p["id"], lap_no)
+                if row is not None and await amend_lap(conn, p["id"], lap_no, row, d, proven, accepted, state):
                     await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
 
 
@@ -1214,6 +1240,7 @@ async def handle_message(agent, provider, kind, payload, source_epoch=None):
     if source_epoch != state.get("source_epoch"):
         state["source_epoch"] = source_epoch
         state.pop("lap_crossings", None)
+        state.pop("lap_et_memory", None)
     if state.get("pending_convergence") and (
         state.get("provider") != provider
         or (kind == "session_info" and state.get("track_name") != payload["track_name"])
@@ -1271,6 +1298,8 @@ async def handle_message(agent, provider, kind, payload, source_epoch=None):
         state["scoring_epoch"] = source_epoch
         state["last_scoring_at"] = now
         observe_crossing(state.setdefault("lap_crossings", {}), crossing_previous, crossing_previous_at, payload, now)
+        forget_discontinuities(state.setdefault("lap_et_memory", {}), crossing_previous, crossing_previous_at,
+                               payload, now)
         state["scoring_seq"] = next_sample_seq()
         feed_scoring(state, payload, reset=changed)
         # Bounded per-agent scoring history for lapped position intervals (#68); epoch-keyed, never shared.

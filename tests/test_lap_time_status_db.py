@@ -99,18 +99,19 @@ async def test_old_writer_default_is_valid_and_a_timeless_insert_without_status_
             await add(conn, pid, 2, None)                          # NULL time without an explicit status is not silently valid
 
 
-async def test_old_writer_insert_statement_of_the_unchanged_writer_works(db):
-    """The checkpoint writer is not part of PR A: its INSERT (no status column) stores `valid` with a positive time."""
-    agent, sid, _ = await scoring_session(db, "old-writer")
+async def test_writer_names_the_status_of_every_checkpoint(db):
+    """PR B writer: a positive time is stored as `valid`, a lap without a time still gets its (unknown) checkpoint."""
+    agent, sid, _ = await scoring_session(db, "writer")
     snapshot = {"session_type": "Race", "session_time": 100.0,
                 "drivers": [{"id": 7, "total_laps": 3, "last_lap_time": 90.5, "num_pitstops": 0}]}
     await main.handle_message(agent, "lmu", "lap_snapshots", snapshot, None)
     async with db.acquire() as conn:
         assert [(r["lap_time"], r["lap_time_status"]) for r in await conn.fetch("SELECT * FROM laps")] == [(90.5, "valid")]
-    snapshot["drivers"][0].update(total_laps=4, last_lap_time=None)   # unchanged writer: no time, no checkpoint (PR B)
+    snapshot["drivers"][0].update(total_laps=4, last_lap_time=None)
     await main.handle_message(agent, "lmu", "lap_snapshots", snapshot, None)
     async with db.acquire() as conn:
-        assert await conn.fetchval("SELECT count(*) FROM laps") == 1
+        assert [(r["lap_time"], r["lap_time_status"]) for r in await conn.fetch("SELECT * FROM laps ORDER BY lap_number")
+                ] == [(90.5, "valid"), (None, "unknown")]
 
 
 # ---------------------------------------------------------------- migration

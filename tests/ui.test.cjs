@@ -672,8 +672,7 @@ test('session clock and focused persisted sectors label completed laps without p
   const page=await sessionHarness(data,`?focus=${field[0].id}`);
   for (const value of ['30:00','0:00:00','Time remaining: 0:32:14','0 completed laps','checkpoint lap 2','0:30.500','0:31.250'])
     assert.ok(page.root.innerHTML.includes(value),value);
-  assert.match(page.root.innerHTML,/Last timed lap sectors/);
-  assert.doesNotMatch(page.root.innerHTML,/Last completed lap sectors/);
+  assert.match(page.root.innerHTML,/Last completed lap sectors · checkpoint lap 2<\/p>/);   // no status: no claim about validity
   assert.doesNotMatch(page.root.innerHTML,/remaining laps|Current lap|official remaining/i);
   await page.poll({...data,live:false,timing:{...data.timing,elapsed_seconds:123}});
   assert.match(page.root.innerHTML,/Elapsed session time: —/);
@@ -1590,9 +1589,9 @@ test('full field V2: Laps, S1-S3 from last timed lap, tyre and damage; unknown s
   assert.equal(context.api.damageText({}), '—');
   assert.match(context.api.damageText({damage_regions:0, damage_max:0}), /^<span title="[^"]*not validated in-game[^"]*">0<\/span>$/);
   assert.match(context.api.damageText({damage_regions:2, damage_max:1}), /class="dmg"[^>]*>2</);
-  assert.match(table, /<th[^>]*title="[^"]*last timed lap/);
+  assert.match(table, /<th[^>]*title="[^"]*last completed lap/);
   assert.match(table, /Experimental: number of body regions the provider reports as damaged/);
-  assert.doesNotMatch(table, /last completed lap/);
+  assert.doesNotMatch(table, /last timed lap/);
 });
 
 test('lap time colours follow the server classes; unknown and foreign values stay uncoloured', async () => {
@@ -1618,7 +1617,7 @@ test('lap time colours follow the server classes; unknown and foreign values sta
   assert.match(legend, /Fastest Lap.*Personal Best \(Last\).*Slower Lap.*Best otherwise neutral/s);
   assert.ok(html.indexOf('lap-legend') < html.indexOf('aria-label="Full field standings"'));
   assert.doesNotMatch(table, /Race Gap is leader-relative/);
-  assert.match(html, /<details class="table-help" id="full-help-details"><summary id="full-help-toggle"[^>]*>Info<\/summary><div class="help-body" id="full-help">[\s\S]*sectors of the last timed lap[\s\S]*Gap<\/strong> is leader-relative[\s\S]*Feed freshness does not establish race completion/);
+  assert.match(html, /<details class="table-help" id="full-help-details"><summary id="full-help-toggle"[^>]*>Info<\/summary><div class="help-body" id="full-help">[\s\S]*sectors of the last completed lap[\s\S]*Gap<\/strong> is leader-relative[\s\S]*Feed freshness does not establish race completion/);
   // Focus line and head-to-head show the same classes as the table for the same time.
   assert.match(html, /<span>Best 1:41\.000<\/span>/);
   assert.match(html, /<span>Last <span class="lap-slower"[^>]*>1:42\.000<\/span>/);
@@ -2628,4 +2627,15 @@ test('Driver Live names a lap without a valid time instead of inventing one (#10
   assert.doesNotMatch(unknown.innerHTML, /no valid time|NaN|-0:01/);
   const valid = await render('live.html', {...base, focus:focus({last_lap_status:'valid', last_lap_time:91.234})});
   assert.doesNotMatch(valid.innerHTML, /no valid time/);
+});
+
+test('sectors of a lap without a valid time are marked and never shown as a timed lap (#101)', async () => {
+  for (const [status, note] of [['invalid', 'no valid time'], ['unknown', 'lap time unknown'], ['valid', null]]) {
+    const field=syntheticField(1);
+    Object.assign(field[0],{sector_lap_number:7,sector_lap_status:status,sector1:30.5,sector2:31.25,sector3:29});
+    const page=await sessionHarness({...sessionData(field),session:{session_type:'Race'}},`?focus=${field[0].id}`);
+    const html=page.root.innerHTML;
+    assert.ok(html.includes(`checkpoint lap 7${note ? ' · ' + note : ''}</p>`), status);
+    assert.equal(/<span title="Lap 7 · [^"]*">\*<\/span>/.test(html), note !== null, status);
+  }
 });

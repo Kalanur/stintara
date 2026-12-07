@@ -222,8 +222,10 @@ async def test_concurrent_writers_converge_on_one_row_with_owner_values(db):
     owner, observer, sid = await field(db)
     for lap in range(1, 6):
         await start_lap(owner, 0, lap)
-        await asyncio.gather(send(observer, checkpoint(0, lap=lap, wheels=PLACEHOLDER, fuel=(50.0, 100.0))),
-                             send(owner, checkpoint(0, lap=lap)), send(observer, checkpoint(0, lap=lap, wheels=PLACEHOLDER)))
+        took = 90.5 + lap / 10          # consecutive laps never repeat a time to the millisecond (#101 stale rule)
+        await asyncio.gather(send(observer, checkpoint(0, lap=lap, lap_time=took, wheels=PLACEHOLDER, fuel=(50.0, 100.0))),
+                             send(owner, checkpoint(0, lap=lap, lap_time=took)),
+                             send(observer, checkpoint(0, lap=lap, lap_time=took, wheels=PLACEHOLDER)))
     for lap in range(1, 6):
         assert_owner_values(await lap_row(db, sid, 0, lap))
     async with db.acquire() as conn:
@@ -261,12 +263,12 @@ async def test_reconnects_keep_provenance_from_the_database_and_forget_unseen_la
     assert_unknown(await lap_row(db, sid, 0))
     await start_lap(owner, 0, 6)
     assert await deliver(observer, scoring(roster(), kind="Race", player=1, clock=next(clock))) == sid
-    await send(observer, checkpoint(0, lap=6, wheels=PLACEHOLDER))
-    await send(owner, checkpoint(0, lap=6))
+    await send(observer, checkpoint(0, lap=6, lap_time=90.7, wheels=PLACEHOLDER))
+    await send(owner, checkpoint(0, lap=6, lap_time=90.7))
     assert_owner_values(await lap_row(db, sid, 0, 6))
     main.runtime.clear()
     assert await deliver(observer, scoring(roster(), kind="Race", player=1, clock=next(clock))) == sid
-    await send(observer, checkpoint(0, lap=6, wheels=PLACEHOLDER, fuel=(50.0, 100.0)))
+    await send(observer, checkpoint(0, lap=6, lap_time=90.7, wheels=PLACEHOLDER, fuel=(50.0, 100.0)))
     assert_owner_values(await lap_row(db, sid, 0, 6))
     await send(observer, checkpoint(0, lap=7, wheels=PLACEHOLDER))
     assert_unknown(await lap_row(db, sid, 0, 7))
@@ -381,17 +383,17 @@ async def test_a_failure_between_insert_and_completion_is_repaired_by_the_next_c
     owner, observer, sid = await field(db)
     await start_lap(owner, 0, 5)
     await send(observer, checkpoint(0, wheels=PLACEHOLDER))
-    real = main.complete_lap_sensors
+    real = main.amend_lap
 
     async def failing(*args, **kwargs):
         raise RuntimeError("connection lost")
-    monkeypatch.setattr(main, "complete_lap_sensors", failing)
+    monkeypatch.setattr(main, "amend_lap", failing)
     with pytest.raises(RuntimeError):
         await send(owner, checkpoint(0))
     row = await lap_row(db, sid, 0)
     assert_unknown(row)
     assert (row["lap_time"], row["sector1"]) == (90.5, 30.0)
-    monkeypatch.setattr(main, "complete_lap_sensors", real)
+    monkeypatch.setattr(main, "amend_lap", real)
     await send(owner, checkpoint(0))                                       # Pitwall repeats the frozen snapshot
     assert_owner_values(await lap_row(db, sid, 0))
 

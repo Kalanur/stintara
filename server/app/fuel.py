@@ -31,6 +31,8 @@ def checkpoint_transition(previous, current):
         reason = "pitstop_transition"
     elif previous.get("in_pits") or current.get("in_pits"):
         reason = "pit_context"
+    elif previous.get("finish_status") not in (None, 0):
+        reason = "post_finish"      # the car had already finished: run-out and garage readings, no race lap
     elif delta <= 0:
         reason = "fuel_not_decreasing"
     else:
