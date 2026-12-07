@@ -510,3 +510,28 @@ checkpoint writer, agent protocol, fuel/VE algorithms, backfills.
 ## Public session visibility (SEC-002)
 
 Active live sessions are public; completed sessions are readable for exactly 168 hours after the server-written `sessions.ended_at` (database clock), unknown completions fail closed, and blocked sessions answer exactly like unknown ids (404). The rule lives in `app/visibility.py` and is applied to history, filters, recent results, session detail, fuel and strategy; all HTTP responses are `Cache-Control: no-store`. Agent ingest is unchanged. Full contract, enforcement points and limits: [SECURITY_VISIBILITY.md](SECURITY_VISIBILITY.md). A future per-user visibility (Public/Team/Private) replaces this module and is not implemented.
+
+## Native LMU shared-memory probe (NAR-002; standalone tool, synthetic verification only)
+
+`tools/lmu_native_probe/` is a standalone, offline diagnostic recorder. It reads LMU's built-in `LMU_Data` mapping
+read-only as a shadow source next to the unchanged Pitwall pipeline. It exists to measure whether a native source
+could replace Pitwall later.
+
+What stays unchanged:
+
+- The production adapter is still LMU Pitwall.
+- The agent, the agent/server protocol, the server and the database are not touched.
+- The probe imports nothing from them and has no network code.
+
+What the probe does:
+
+- **Layout:** it pins the x64 layout statically and fails closed on a mismatch.
+- **Witness read:** it brackets each copy with a best-effort witness read and records per-source consistency.
+- **Vehicles and player:** it tracks vehicles by `mID` and associates the player only when that is unambiguous.
+- **Laps:** it detects lap transitions from raw signals without synthesising laps.
+- **Capture:** it writes a versioned gzip JSONL capture with checksums and pseudonymised identities.
+
+Format, ABI notes, decisions and the acceptance-criteria status: [LMU_NATIVE_PROBE.md](LMU_NATIVE_PROBE.md).
+
+Runtime behaviour against a real LMU instance is **unverified**. Integrating a native source into the agent would
+be a separate architectural decision.
