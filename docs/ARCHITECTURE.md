@@ -500,7 +500,7 @@ Every completed lap (`total_laps > 0`) of every observed car gets exactly one ro
 **Completion-clock evidence.** The lap snapshot's `lap_start_et` (sent by the existing agent, now part of the `Lap`
 model) is stored as `lap_completed_et`. If one agent saw lap N-1 and lap N of a car on one provider connection, a
 reported time is *consistent* when it matches the clock difference within 0.025 s (0.010 s if it repeats the previous
-time). This is consistency evidence, not proof. The memory is per agent and runtime only; another `source_epoch` or
+time of lap N-1, as seen by this agent or as stored). This is consistency evidence, not proof. The memory is per agent and runtime only; another `source_epoch` or
 none, scoring silence over 5 s, another session, a clock going back, a car missing from scoring or a lap count that
 does not continue forgets it.
 
@@ -514,7 +514,8 @@ counter, and for a row that holds sensor values only if known sectors agree. A `
 group. Context columns keep their first writer. Sensor provenance (#59, below) is unchanged; completion additionally
 needs a valid time on both sides, so another observer's row without a time gets no owner sensors (a later step needs
 two-agent evidence that completion clocks are comparable). Upgrade and sensor completion are decided on the locked row
-and written together. Blocked upgrades and differing valid times are logged once per lap, without values.
+and written together. Blocked upgrades, sectors replaced by an upgrade and differing valid times are logged once per
+lap, without values.
 
 **Order dependence (accepted).** An unproven time against `unknown`: the first writer decides. Two different valid
 times: the first writer stays. The stale check sees only an already stored lap N-1. A server restart or reconnect

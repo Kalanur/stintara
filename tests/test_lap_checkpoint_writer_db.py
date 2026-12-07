@@ -15,6 +15,8 @@ from server.app.lap_timing import forget_discontinuities, observe_lap
 from server.app.protocol import LapSnapshots
 from server.app.resource_strategy import energy_checkpoint_estimate
 from server.app.uuid7 import uuid7
+from tests.conftest import make_agent
+from tests.test_convergence import deliver, roster, scoring
 from tests.test_lap_sensors_db import (
     EPOCH,
     PLACEHOLDER,
@@ -47,6 +49,16 @@ async def ready(db):
     await frame(owner, 0, 4)
     await frame(observer, 1, 4)
     return owner, observer, sid
+
+
+async def ready_three(db):
+    """A third agent joins before any session clock moves, so its binding never depends on the test's speed."""
+    owner, observer, sid = await field(db)
+    third = await make_agent(db, "third" + uuid7().hex[:6])
+    assert await deliver(third, scoring(roster(), kind="Race", player=2), track="Synthetic Circuit") == sid
+    for car, agent in enumerate((owner, observer, third)):
+        await frame(agent, car, 4)
+    return owner, observer, third, sid
 
 
 def timing(row):
@@ -140,6 +152,31 @@ async def test_a_repeated_previous_time_needs_the_stricter_tolerance(db, error, 
     await previous(owner, time=T5, et=400.0)
     await send(owner, snap(time=T5, et=400.0 + T5 + error))
     assert (await lap_row(db, sid, 0))["lap_time_status"] == ("valid" if upgraded else "unknown")
+
+
+@pytest.mark.parametrize("error,upgraded", [(0.009, True), (0.020, False)])
+async def test_the_stored_previous_lap_tightens_the_tolerance_too(db, error, upgraded):
+    """Another agent stored lap 4; this agent saw its completion clock but no time for it."""
+    owner, observer, sid = await ready(db)
+    await send(observer, snap(4, T5, None))
+    await send(observer, snap(time=None))
+    await previous(owner, time=None, et=ET4)
+    await send(owner, snap(et=ET4 + T5 + error))
+    assert (await lap_row(db, sid, 0))["lap_time_status"] == ("valid" if upgraded else "unknown")
+
+
+async def test_replaced_sectors_of_an_upgrade_are_counted(db, caplog):
+    owner, observer, sid = await ready(db)
+    first = snap(time=None)
+    first["drivers"][0]["last_sector1"] = 32.1
+    await send(observer, first)
+    await previous(owner)
+    with caplog.at_level(logging.INFO, logger="stintara.ingest"):
+        await send(owner, snap())
+        await send(owner, snap())
+    assert timing(await lap_row(db, sid, 0))[:3] == (T5, "valid", 30.0)
+    assert [r.getMessage() for r in caplog.records if "lap timing" in r.getMessage()] == [
+        "lap timing conflict: different_sectors"]
 
 
 async def test_a_different_stop_counter_blocks_the_upgrade_and_is_counted_once(db, caplog):
@@ -329,8 +366,7 @@ async def test_a_differing_time_without_evidence_is_still_counted_once(db, caplo
 
 async def run_order(db, order, variants):
     """Deliver lap 5 from each named variant in the given order; every agent first gets its own lap-4 baseline."""
-    owner, observer, sid = await ready(db)
-    third = await _third(db, sid)
+    owner, observer, third, sid = await ready_three(db)
     agents = {"a": owner, "b": observer, "c": third}
     for name, (baseline, _) in variants.items():
         if baseline is not None:
@@ -338,15 +374,6 @@ async def run_order(db, order, variants):
     for name in order:
         await send(agents[name], variants[name][1]())
     return await lap_row(db, sid, 0)
-
-
-async def _third(db, sid):
-    from tests.conftest import make_agent
-    from tests.test_convergence import deliver, roster, scoring
-    agent = await make_agent(db, "third" + uuid7().hex[:6])
-    assert await deliver(agent, scoring(roster(), kind="Race", player=2), track="Synthetic Circuit") == sid
-    await frame(agent, 2, 4)
-    return agent
 
 
 BASE = snap(4, T4, ET4)

@@ -1114,12 +1114,12 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
             await conn.execute("""UPDATE session_participants SET pitstops=GREATEST(pitstops,$2),finish_status=$3
                 WHERE id=$1""", p["id"], d.get("num_pitstops", 0), d.get("finish_status", 0))
             lap_no = int(d.get("total_laps") or 0)
-            proven = lap_memory is not None and observe_lap(lap_memory, local_id, d)
-            if lap_no <= 0:
-                continue
             # Every completed lap is a checkpoint, with or without a valid time (#101).
             stored = {r["lap_number"]: r for r in await conn.fetch(
-                STORED_LAP_SQL + " IN ($2,$2-1)", p["id"], lap_no)}
+                STORED_LAP_SQL + " IN ($2,$2-1)", p["id"], lap_no)} if lap_no > 0 else {}
+            proven = lap_memory is not None and observe_lap(lap_memory, local_id, d, stored.get(lap_no - 1))
+            if lap_no <= 0:
+                continue
             if lap_no in stored:
                 # Without evidence or sensors nothing can change; a differing valid time is still counted.
                 if await amend_lap(conn, p["id"], lap_no, stored[lap_no], d, proven, accepted,

@@ -26,12 +26,13 @@ def completed_et(snapshot):
     return scoring_time(snapshot.get("lap_start_et"))
 
 
-def observe_lap(memory, local_id, snapshot):
+def observe_lap(memory, local_id, snapshot, stored_previous=None):
     """Remember this snapshot of one car and return whether its lap time is consistent with the completion clocks.
 
     `memory` maps local vehicle id -> {lap number: (completion clock, reported time)} of the last two laps of one
     agent runtime. A lap number that does not continue the known ones, or a changed clock under the same number,
-    forgets the car.
+    forgets the car. `stored_previous` is the stored row of lap N-1: its time (possibly another agent's) can only
+    tighten the tolerance, the clocks stay this agent's own.
     """
     lap_no = int(snapshot.get("total_laps") or 0)
     if lap_no <= 0:
@@ -48,7 +49,10 @@ def observe_lap(memory, local_id, snapshot):
     if previous is None or et is None or previous[0] is None or time_value is None:
         return False
     duration = et - previous[0]
-    repeated = previous[1] is not None and abs(time_value - previous[1]) <= TIME_TOLERANCE_S
+    earlier = [previous[1]]
+    if stored_previous is not None and effective_status(stored_previous) == VALID:
+        earlier.append(stored_previous["lap_time"])
+    repeated = any(t is not None and abs(time_value - t) <= TIME_TOLERANCE_S for t in earlier)
     return duration > 0 and abs(time_value - duration) <= (ET_REPEAT_TOLERANCE_S if repeated else ET_TOLERANCE_S)
 
 
@@ -106,6 +110,8 @@ def plan_amendment(row, snapshot, proven, accepted):
             conflict = "upgrade_blocked"
         else:
             updates = group
+            if not sectors_agree:
+                conflict = "different_sectors"      # the proven group replaces them (no sensors depend on them)
     elif (effective_status(row) == VALID and time_value is not None
           and abs(row["lap_time"] - time_value) > TIME_TOLERANCE_S):
         conflict = "different_valid_time"
