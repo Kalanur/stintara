@@ -302,6 +302,29 @@ async def test_a_connection_change_between_two_snapshots_forgets_the_clocks(db):
     assert (await lap_row(db, sid, 0))["lap_time_status"] == "unknown"
 
 
+async def test_scoring_silence_expires_the_clocks_before_the_next_snapshot_uses_them(db):
+    owner, observer, sid = await ready(db)
+    await send(observer, snap(time=None))
+    await previous(owner)
+    main.runtime[str(owner["id"])]["last_scoring_at"] -= 20      # no scoring frame in between
+    await send(owner, snap())
+    assert (await lap_row(db, sid, 0))["lap_time_status"] == "unknown"
+    await frame(owner, 0, 5)                                    # scoring is back: lap 4 stays forgotten
+    await send(owner, snap())
+    assert (await lap_row(db, sid, 0))["lap_time_status"] == "unknown"
+
+
+async def test_a_differing_time_without_evidence_is_still_counted_once(db, caplog):
+    owner, observer, sid = await ready(db)
+    await send(owner, snap())
+    with caplog.at_level(logging.INFO, logger="stintara.ingest"):
+        for _ in range(3):
+            await send(observer, snap(time=93.0))
+    assert [r.getMessage() for r in caplog.records if "lap timing" in r.getMessage()] == [
+        "lap timing conflict: different_valid_time"]
+    assert (await lap_row(db, sid, 0))["lap_time"] == T5
+
+
 # ---------------------------------------------------------------- several agents, every arrival order
 
 async def run_order(db, order, variants):
@@ -466,6 +489,17 @@ async def test_strategy_readers_load_the_finish_state(db, path, monkeypatch):
     else:
         await main.api_driver_prerace(slug, sources=None)
     assert seen == [1]
+
+
+async def test_the_fuel_endpoint_excludes_the_run_out(db):
+    owner, observer, sid = await ready(db)
+    await send(owner, snap(finish_status=1, time=None))
+    await send(owner, snap(6, None, ET5 + 100, finish_status=1))
+    async with db.acquire() as conn:
+        pid = await conn.fetchval("SELECT id FROM session_participants WHERE session_id=$1 AND local_vehicle_id=0", sid)
+        await conn.execute("UPDATE laps SET fuel_remaining_l=40-lap_number")
+    report = await main.api_participant_fuel(sid, pid)
+    assert [t["excluded_reason"] for t in report["samples"]] == ["post_finish"]
 
 
 # ---------------------------------------------------------------- synthetic race replay

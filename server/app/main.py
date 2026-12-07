@@ -29,6 +29,7 @@ from .fuel import FUEL_FRESH_SECONDS, fuel_report
 from .interval_history import current_pairs
 from .interval_history import observe as observe_intervals
 from .lap_sensors import (
+    CROSSING_MAX_GAP_S,
     accepted_sensors,
     observe_crossing,
     owns_sensor_fields,
@@ -686,7 +687,7 @@ async def api_participant_fuel(session_id: UUID, participant_id: UUID) -> dict[s
                                      participant_id, session_id, *window.args())
         if not exists:
             raise HTTPException(404, "session participant not found")
-        checkpoints = await conn.fetch("""SELECT lap_number,fuel_remaining_l,pitstops,in_pits
+        checkpoints = await conn.fetch("""SELECT lap_number,fuel_remaining_l,pitstops,in_pits,finish_status
             FROM laps WHERE session_participant_id=$1 ORDER BY lap_number""", participant_id)
         strategy = await conn.fetchrow("""SELECT fuel_l,fuel_capacity_l,recorded_at,
             fuel_avg_consumption_lap,fuel_laps_remaining,fuel_stint_number,fuel_stint_laps,fuel_stint_consumption_l
@@ -1084,6 +1085,10 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
     player_slot = state.get("scoring", {}).get("player_vehicle_id")
     # Completion clocks seen by this agent on this provider connection; without a shared epoch nothing is proven.
     lap_memory = state.setdefault("lap_et_memory", {}) if same_source else None
+    # Scoring silence breaks the sequence at once, not only when the next scoring frame arrives.
+    if lap_memory is not None and time.monotonic() - state.get("last_scoring_at", 0) > CROSSING_MAX_GAP_S:
+        lap_memory.clear()
+        lap_memory = None
     async with pool.acquire() as conn:
         # An agent's driver must map to exactly one participant of the session; a duplicate (stale player_vehicle_id)
         # makes every own-car claim ambiguous, so sensor values stay unknown (fail closed, nothing is re-assigned).
@@ -1116,8 +1121,9 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
             stored = {r["lap_number"]: r for r in await conn.fetch(
                 STORED_LAP_SQL + " IN ($2,$2-1)", p["id"], lap_no)}
             if lap_no in stored:
-                if (proven or telemetry) and await amend_lap(
-                        conn, p["id"], lap_no, stored[lap_no], d, proven, accepted, state) and not p["has_telemetry"]:
+                # Without evidence or sensors nothing can change; a differing valid time is still counted.
+                if await amend_lap(conn, p["id"], lap_no, stored[lap_no], d, proven, accepted,
+                                   state) and not p["has_telemetry"]:
                     await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
                 continue
             timed = initial_group(d, proven, stored.get(lap_no - 1))
@@ -1142,7 +1148,7 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
                 )
                 if status.endswith(" 1") and telemetry:
                     await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
-            if status.endswith(" 0") and (proven or telemetry):      # another observer stored the lap meanwhile
+            if status.endswith(" 0"):      # another observer stored the lap meanwhile
                 row = await conn.fetchrow(STORED_LAP_SQL + "=$2", p["id"], lap_no)
                 if row is not None and await amend_lap(conn, p["id"], lap_no, row, d, proven, accepted, state):
                     await conn.execute("UPDATE session_participants SET has_telemetry=true WHERE id=$1", p["id"])
