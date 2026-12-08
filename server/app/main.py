@@ -1082,10 +1082,8 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
     state = runtime.get(str(agent["id"]), {})
     # Scoring silence breaks the observed sequence at once, not only when the next scoring frame arrives: crossings
     # (#59) and completion clocks (#101) collected before it are no evidence for a snapshot that arrives after it.
+    # Both are only read under same_source; the next scoring frame then discards them because of the same gap.
     fresh = time.monotonic() - state.get("last_scoring_at", 0) <= CROSSING_MAX_GAP_S
-    if not fresh:
-        state.pop("lap_crossings", None)
-        state.pop("lap_et_memory", None)
     # Lap-start evidence only counts when scoring and this snapshot come from the same Pitwall connection (#59).
     same_source = fresh and source_epoch is not None and source_epoch == state.get("scoring_epoch")
     player_slot = state.get("scoring", {}).get("player_vehicle_id")
