@@ -216,7 +216,7 @@ Pure JavaScript selection helpers reuse the deterministic API order for a window
 
 ### Fuel validation foundation
 
-`app/fuel.py` contains pure Python checkpoint selection and median calculation. It consumes existing persisted lap checkpoints only, not provider fuel averages/range, session length or leader progress. Consecutive, finite nonnegative checkpoints with unchanged pitstop counters and neither endpoint in pits yield a positive consumption sample. Deterministic exclusion priority is non-consecutive laps, invalid fuel, pitstop transition, pit context, then non-decreasing fuel. No outlier filter or stint reset is applied. The last five valid samples remain available across excluded transitions, with three required for the estimate. Diagnostics are capped at twelve transitions; selected history may be older than that diagnostic window. Before three samples, `sample_count` is zero, `available_sample_count` reports collecting-window availability and `used_for_estimate` remains false.
+`app/fuel.py` contains pure Python checkpoint selection and median calculation. It consumes existing persisted lap checkpoints only, not provider fuel averages/range, session length or leader progress. Consecutive, finite nonnegative checkpoints with unchanged pitstop counters and neither endpoint in pits yield a positive consumption sample. Deterministic exclusion priority is non-consecutive laps, invalid fuel, pitstop transition, pit context, post-finish (the starting checkpoint has a nonzero `finish_status`; the VE checkpoint estimate applies the same exclusion), then non-decreasing fuel. No outlier filter or stint reset is applied. The last five valid samples remain available across excluded transitions, with three required for the estimate. Diagnostics are capped at twelve transitions; selected history may be older than that diagnostic window. Before three samples, `sample_count` is zero, `available_sample_count` reports collecting-window availability and `used_for_estimate` remains false.
 
 The new UUID-scoped fuel endpoint verifies participant/session membership and reads narrow lap fields plus the latest strategy row inside a read-only repeatable-read transaction. Python calculates the report against the database clock. Current fuel is never taken from a lap checkpoint. Freshness is 0–15 seconds inclusive; range requires fresh valid fuel and an available positive consumption estimate. Non-finite outputs become null; no mathematical rounding or reserve is applied. Provider comparison fields are projected separately after estimation and cannot change it. No persistence, schema, protocol, agent or dependency changes are required.
 
@@ -369,7 +369,7 @@ Full Field columns: `P | Driver / entry | Laps | S1 | S2 | S3 | Last | Best | Ga
 
 | Item | Raw source (Pitwall) | Server field | Semantics |
 | --- | --- | --- | --- |
-| S1/S2/S3 | `AllDriversUpdate.last_sector1/2/3` (S2 is cumulative in the raw data; the adapter converts it) | `sector1..3` from the newest persisted lap row | Sectors of the last timed lap (last lap with a valid lap time); after pit laps this can be older than `Laps`. ~5 s snapshot cadence. Unknown stays `—`. Raw: sum equals `last_lap_time` in all 18,844 known rows checked. |
+| S1/S2/S3 | `AllDriversUpdate.last_sector1/2/3` (S2 is cumulative in the raw data; the adapter converts it) | `sector1..3` from the newest persisted lap row | Sectors of the newest stored lap checkpoint, with or without a valid lap time (`sector_lap_number`, `sector_lap_status`; a non-valid one is marked `*`). ~5 s snapshot cadence. Unknown stays `—`. Raw: sum equals `last_lap_time` in all 18,844 known rows checked. |
 | Tyre compound | `tire_compound_front_name` | `tyre_compound` | Front compound name. |
 | Tyre remaining | `wheels[].wear` (mWear, 1.0 new) | `tyre_remaining_min` (worst corner) | Only trusted if a wheel has a real sensor value. For all cars except the player, Pitwall sends wear 1.0 with sentinel temperatures, so it is shown as unknown. |
 | Damage (experimental) | `dent_severity[8]` | `damage_regions`, `damage_max` | Count of body regions the provider reports as damaged (`0` = none reported, unknown `—`). Not validated in-game. Only values 0 and 1 were observed. Rises on track and drops in the pit in the captures, so it behaves like real damage. |
@@ -415,7 +415,7 @@ LMU delivers real tyre and fuel telemetry only for the car the observing agent d
 **Player-only fields:** `tyre_remaining_*`, `tyre_snapshot`, `fuel_remaining_l`, `fuel_capacity_l` (`server/app/lap_sensors.py`, `store_lap_snapshots`). They are persisted only when all of these hold; otherwise they stay unknown (NULL):
 
 1. **Ownership.** The writing agent's server-side `driver_id` equals the participant's resolved `driver_id` (database state; never names, vehicle ids, positions or runtime state) **and** the snapshot carries complete real tyre data. Complete means exactly four corners, each `remaining` finite in 0..1, and at least one real sensor value (a finite temperature, or a pressure above 0: a pressure of exactly 0 is what Pitwall also leaves for a flat/detached marker and is not evidence); this is the same predicate the display uses (`timing.wheels_trusted`, `field_status`). Real tyre sensors exist only on the agent's own car, so they corroborate ownership independently of the stored mapping. Fuel is accepted only together with such tyres, never alone. In addition the agent's driver must map to **exactly one** participant of the session and that participant must be the player vehicle of the agent's current scoring frame; a duplicate or stale mapping makes every own-car claim ambiguous and all sensor values stay unknown (fail closed, nothing is re-assigned).
-2. **Observed lap start on one Pitwall connection.** The agent's own scoring stream was seen taking its player car from N-1 to N completed laps (`observe_crossing`, runtime only), and the lap snapshot carries the same `source_epoch` as that scoring (see below). Any discontinuity (a different or missing `source_epoch`, scoring silence over 5 s, another session id, other session type, clock going back, other player vehicle, a lap jump) forgets everything. A scoring frame retained from before a session change is never used as the previous frame of the new session. The lap a connection, restart or reconnect lands in therefore gets no sensor values, and a snapshot repeated later for an unobserved lap never does either. This is the fail-closed answer to the first-seen ambiguity; an exact answer would need a capture-time field from the adapter or protocol (see alternatives below).
+2. **Observed lap start on one Pitwall connection.** The agent's own scoring stream was seen taking its player car from N-1 to N completed laps (`observe_crossing`, runtime only), and the lap snapshot carries the same `source_epoch` as that scoring (see below). Any discontinuity (a different or missing `source_epoch`, scoring silence over 5 s, another session id, other session type, clock going back, other player vehicle, a lap jump) forgets everything. Silence counts from the moment it is over 5 s: a lap snapshot that arrives afterwards but before the next scoring frame gets no sensor values either. A scoring frame retained from before a session change is never used as the previous frame of the new session. The lap a connection, restart or reconnect lands in therefore gets no sensor values, and a snapshot repeated later for an unobserved lap never does either. This is the fail-closed answer to the first-seen ambiguity; an exact answer would need a capture-time field from the adapter or protocol (see alternatives below).
 3. **Quality.** Fuel level 0..capacity x 1.01 and capacity > 0 (the tolerance covers provider float precision and rounded capacities; 0 %, 50 % and 100 % are valid, there is no heuristic on the level itself, and a pair with a missing capacity is not stored).
 
 **`source_epoch` (additive agent field).** The Stintara uplink survives a Pitwall reconnect (`bridge` retries every 2 s, shorter than any scoring-silence threshold), so the server cannot tell a Pitwall restart from a continuous stream. The agent now generates a random `source_epoch` (UUID hex) for every successful Pitwall socket connection and adds it to the envelope of every forwarded message (`{"protocol", "message_type", "payload", "source_epoch"}`; the payload schemas are unchanged). The server accepts 8-64 characters of `[A-Za-z0-9_-]`, anything else counts as absent. A change of epoch (seen on any message) drops all crossing evidence; the previous scoring frame of another epoch is never used; lap snapshots are trusted only when their epoch equals the epoch of the last scoring frame. A `first_seen` snapshot of a new epoch therefore stays untrusted until a genuine crossing is watched on that epoch. No fake `game_connected=false` is used. **Compatibility and rollout:** servers without this change ignore the extra envelope key (verified: the envelope is read key by key); an agent without it sends no epoch, so scoring, standings and live timing keep working, but its lap checkpoints carry no tyre/fuel provenance (stored as unknown) and its participant flag is never set. Trusted tyre/fuel checkpoints therefore need the updated server **and** the updated Windows agent (next agent release; the version number is not bumped in this PR); deploy the server first (it is backward compatible), then update the agents. Replay files (`tools/replay`) have no epoch and are replayed as old-agent traffic. No change to LMU Pitwall.
@@ -471,7 +471,7 @@ Pre-race capacity/energy fields deliberately keep reading the latest stored samp
 `NULL`; no sentinel, NaN or infinity is storable. `lap_completed_et` is a nullable, finite-or-NULL provenance column
 (provider lap-completion clock) and never a lap time. Both columns are additive; the default `valid` keeps writers of
 earlier versions correct (they only store positive times), a time-less insert without an explicit status fails loudly.
-This PR does not change the lap checkpoint writer: nothing yet creates `invalid`/`unknown` rows (PR B of the design).
+The writer is described in the next section.
 
 Startup migration (`apply_schema`, one transaction, idempotent): `SET LOCAL lock_timeout = '5s'` (a lock that cannot
 be taken fails the whole start instead of hanging; the next start retries), the schema script, `migrate_sample_ids`.
@@ -488,8 +488,43 @@ non-positive stored or observed value as `null`. Stored legacy `-1` values are n
 time", never as a number).
 
 Rollback: a previous image runs against the migrated schema (the old writer stores `valid` rows, the old readers
-tolerate NULL times); the lap checkpoints it does not store while running stay gaps. Not part of this PR: lap
-checkpoint writer, agent protocol, fuel/VE algorithms, backfills.
+tolerate NULL times); the lap checkpoints it does not store while running stay gaps. Not part of this PR: agent
+protocol, fuel/VE algorithms, backfills.
+
+## Lap checkpoint writer (#101 PR B; verified with synthetic PostgreSQL tests only, no field validation)
+
+Every completed lap (`total_laps > 0`) that a connected agent delivers in a lap snapshot gets exactly one row, with or
+without a valid time (`server/app/lap_timing.py`, `store_lap_snapshots`). Laps completed while no agent observed the
+car (disconnect, server or agent downtime) are not recorded and never reconstructed: a snapshot only describes the
+last completed lap, so the intermediate lap numbers stay missing. The timing group (`lap_time`, `lap_time_status`, `sector1..3`,
+`lap_completed_et`) always comes from one snapshot. No time is estimated or derived.
+
+**Completion-clock evidence.** The lap snapshot's `lap_start_et` (sent by the existing agent, now part of the `Lap`
+model) is stored as `lap_completed_et`. If one agent saw lap N-1 and lap N of a car on one provider connection, a
+reported time is *consistent* when it matches the clock difference within 0.025 s (0.010 s if it repeats the previous
+time of lap N-1, as seen by this agent or as stored). This is consistency evidence, not proof. The memory is per agent and runtime only; another `source_epoch` or
+none, scoring silence over 5 s, another session, a clock going back, a car missing from scoring or a lap count that
+does not continue forgets it.
+
+**New row.** A positive time is stored as `valid`, except when it is not consistent and equals the stored valid time
+of lap N-1 within 5 ms: that may be a stale repeat and is stored as `unknown`. Without a positive time the row is
+`unknown`. `invalid` is not produced: the current agent turns the provider's `-1` into "no value" (agent field is a
+later step of the design).
+
+**Further snapshots.** Only `unknown`/`invalid` can become `valid`, only with consistent evidence and the same stop
+counter, and for a row that holds sensor values only if known sectors agree. A `valid` row never changes its timing
+group. Context columns keep their first writer. Sensor provenance (#59, below) is unchanged; completion additionally
+needs a valid time on both sides, so another observer's row without a time gets no owner sensors (a later step needs
+two-agent evidence that completion clocks are comparable). Upgrade and sensor completion are decided on the locked row
+and written together. Blocked upgrades, sectors replaced by an upgrade and differing valid times are logged once per
+lap, without values.
+
+**Order dependence (accepted).** An unproven time against `unknown`: the first writer decides. Two different valid
+times: the first writer stays. The stale check sees only an already stored lap N-1. A server restart or reconnect
+removes the evidence for the next lap.
+
+**Rollback** to the previous image keeps the schema and all rows; while it runs, laps without a valid time are not
+stored, no upgrades happen and the post-finish exclusion of fuel/VE is absent. Nothing is backfilled.
 
 ## Session limits and SessionInfo binding (#20; implemented, synthetic and capture-derived verification only)
 

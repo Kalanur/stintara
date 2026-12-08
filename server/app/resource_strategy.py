@@ -39,14 +39,16 @@ def energy_estimate(history):
 
 def energy_checkpoint_estimate(checkpoints):
     """Consumption from persisted lap-checkpoint levels, using the same exclusions as fuel:
-    consecutive laps, unchanged pit-stop count, no pit context and a strictly positive decrease."""
+    consecutive laps, unchanged pit-stop count, no pit context, not after the finish and a strictly positive
+    decrease."""
     ordered = sorted(checkpoints, key=lambda row: row["lap_number"])
     samples = []
     for before, after in zip(ordered, ordered[1:]):
         a, b = fraction(before.get("energy_remaining_fraction")), fraction(after.get("energy_remaining_fraction"))
         if (after["lap_number"] == before["lap_number"] + 1 and a is not None and b is not None and a > b
                 and before.get("pitstops") == after.get("pitstops")
-                and not before.get("in_pits") and not after.get("in_pits")):
+                and not before.get("in_pits") and not after.get("in_pits")
+                and before.get("finish_status") in (None, 0)):
             samples.append(a - b)
     window = samples[-5:]
     return dict(consumption_per_lap=median(window) if len(window) >= 3 else None,

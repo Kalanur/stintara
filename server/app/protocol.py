@@ -69,6 +69,8 @@ class Scoring(BaseModel):
 
 
 class Lap(Vehicle):
+    # Provider clock at which the reported lap was completed (sent by existing agents; lap_timing, #101).
+    lap_start_et: FiniteFloat | None = None
     last_sector1: FiniteFloat | None = None
     last_sector2: FiniteFloat | None = None
     last_sector3: FiniteFloat | None = None

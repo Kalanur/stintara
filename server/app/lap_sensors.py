@@ -65,13 +65,17 @@ def _close(a, b):
     return finite_number(a) and finite_number(b) and abs(a - b) <= TIME_TOLERANCE_S
 
 
+def _positive(value):
+    return finite_number(value) and value > 0
+
+
 def checkpoint_compatible(row, snapshot):
     """May a snapshot complete this stored row? Only when both describe the same lap record.
 
     Lap time must agree; sectors and the stop counter must agree wherever both sides know them. Anything else is
     a different checkpoint of the same lap number and is never combined with the stored row.
     """
-    if not _close(row["lap_time"], snapshot.get("last_lap_time")):
+    if not (_positive(row["lap_time"]) and _close(row["lap_time"], snapshot.get("last_lap_time"))):
         return False
     if row["pitstops"] != snapshot.get("num_pitstops", 0):
         return False

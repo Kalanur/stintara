@@ -36,7 +36,9 @@ async def test_snapshot_state_without_valid_lap_and_scoring_remains_authoritativ
     assert p["in_pits"] is False and p["position"] == 1
     assert p["gap_to_leader"] == 0
     async with db.acquire() as conn:
-        assert await conn.fetchval("SELECT count(*) FROM laps") == 0
+        # A completed lap keeps its checkpoint without a time (#101); no completed lap, no checkpoint.
+        assert [(r["lap_number"], r["lap_time"], r["lap_time_status"]) for r in await conn.fetch("SELECT * FROM laps")] == (
+            [(lap, None, "unknown")] if lap else [])
         stored = await conn.fetchrow("SELECT in_pits,position FROM session_participants")
         assert not stored["in_pits"] and stored["position"] == 1
         await conn.execute("UPDATE session_observations SET last_seen_at=now()-interval '16 seconds'")
