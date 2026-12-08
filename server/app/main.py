@@ -1080,15 +1080,17 @@ async def store_lap_snapshots(agent: asyncpg.Record, session_id: Any, payload: d
     assert pool
     drivers = payload.get("drivers") or []
     state = runtime.get(str(agent["id"]), {})
+    # Scoring silence breaks the observed sequence at once, not only when the next scoring frame arrives: crossings
+    # (#59) and completion clocks (#101) collected before it are no evidence for a snapshot that arrives after it.
+    fresh = time.monotonic() - state.get("last_scoring_at", 0) <= CROSSING_MAX_GAP_S
+    if not fresh:
+        state.pop("lap_crossings", None)
+        state.pop("lap_et_memory", None)
     # Lap-start evidence only counts when scoring and this snapshot come from the same Pitwall connection (#59).
-    same_source = source_epoch is not None and source_epoch == state.get("scoring_epoch")
+    same_source = fresh and source_epoch is not None and source_epoch == state.get("scoring_epoch")
     player_slot = state.get("scoring", {}).get("player_vehicle_id")
     # Completion clocks seen by this agent on this provider connection; without a shared epoch nothing is proven.
     lap_memory = state.setdefault("lap_et_memory", {}) if same_source else None
-    # Scoring silence breaks the sequence at once, not only when the next scoring frame arrives.
-    if lap_memory is not None and time.monotonic() - state.get("last_scoring_at", 0) > CROSSING_MAX_GAP_S:
-        lap_memory.clear()
-        lap_memory = None
     async with pool.acquire() as conn:
         # An agent's driver must map to exactly one participant of the session; a duplicate (stale player_vehicle_id)
         # makes every own-car claim ambiguous, so sensor values stay unknown (fail closed, nothing is re-assigned).

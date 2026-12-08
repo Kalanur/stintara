@@ -398,6 +398,31 @@ async def test_a_failure_between_insert_and_completion_is_repaired_by_the_next_c
     assert_owner_values(await lap_row(db, sid, 0))
 
 
+@pytest.mark.parametrize("path,lap_time", [("insert", 90.5), ("insert", None), ("complete", 90.5), ("no_clock", 90.5)])
+async def test_a_snapshot_after_scoring_silence_gets_no_sensor_values(db, path, lap_time):
+    """The late snapshot arrives before any new scoring frame, with the old envelope clock or without one."""
+    owner, observer, sid = await field(db)
+    await start_lap(owner, 0, 5)
+    if path == "complete":
+        await send(observer, checkpoint(0, wheels=PLACEHOLDER))
+    main.runtime[str(owner["id"])]["last_scoring_at"] -= 20
+    payload = checkpoint(0, lap_time=lap_time)
+    if path == "no_clock":
+        payload["session_time"] = None
+        await main.handle_message(owner, "lmu", "lap_snapshots", payload, EPOCH)
+    else:
+        await send(owner, payload)
+    row = await lap_row(db, sid, 0)
+    assert_unknown(row)
+    assert row["lap_time"] == lap_time and await flag(db, sid, 0) is False   # the shared facts are still stored
+    await frame(owner, 0, 5)                                                 # scoring returns: lap 5 stays unobserved
+    await send(owner, checkpoint(0, lap_time=lap_time))
+    assert_unknown(await lap_row(db, sid, 0))
+    await start_lap(owner, 0, 6)                                             # positive control: the next watched lap
+    await send(owner, checkpoint(0, lap=6, lap_time=90.9))
+    assert_owner_values(await lap_row(db, sid, 0, 6))
+
+
 # ---- Pitwall connection generation (source_epoch), session binding, flag contract ----------------------------------
 
 async def test_pitwall_restart_within_five_seconds_invalidates_the_observed_crossing(db):
